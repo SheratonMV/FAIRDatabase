@@ -601,6 +601,62 @@ def register(routes):
                            "parameters and these images is still running; --apply will refuse.")
             click.echo("DRY RUN: nothing written.")
 
+    @routes.cli.command("run-import")
+    @click.argument("folder", type=click.Path(exists=True, file_okay=False))
+    @click.option("--as", "email", required=True,
+                  help="The run's owner, or an admin.")
+    @click.option("--apply", is_flag=True,
+                  help="Write the annotations and close the run. Without it nothing is written.")
+    def run_import(folder, email, apply):
+        """Read FOLDER/results.json of a run and close the run.
+
+        Every image must belong to the run, and the file must follow the format
+        imagehub-results/1 (see the README); otherwise nothing is written. The
+        regions become annotations labelled run-<first 8 of the run id>, owned by
+        the run's owner. A closed run is left as it is.
+        """
+        with current_app.test_request_context("/"):
+            current_app.preprocess_request()
+            try:
+                with g.db.cursor() as cur:
+                    actor = actor_id(cur, email)
+                    result = runs.import_results(cur, folder, actor, apply=apply)
+                    names = {}
+                    if result["rows"]:
+                        cur.execute(
+                            "SELECT id, original_name FROM _fd.imagehub_images "
+                            "WHERE id = ANY(%s::uuid[])", ([r[0] for r in result["rows"]],))
+                        names = {str(i): n for i, n in cur.fetchall()}
+                    if result["status"] == "imported":
+                        record("imagehub_runs", actor=actor, action="import", after={
+                            "id": result["run"]["id"], "status": result["run_status"],
+                            **collections.Counter(r[2] for r in result["rows"]),
+                        })
+            except runs.RunError as exc:
+                g.db.rollback()
+                raise click.ClickException(str(exc))
+            g.db.commit()
+        run = result["run"]
+        if result["status"] == "closed already":
+            click.echo(f"run {run['id']} is {run['status']} already "
+                       f"(closed {run['finished_at']:%Y-%m-%d %H:%M}); nothing to do.")
+            return
+        per_image = result["metrics"]["images"]
+        for image_id, n_objects, status in result["rows"]:
+            scores = (per_image[image_id].get("metrics") or {})
+            f1 = f" | f1 {scores['f1']:.3f}" if "f1" in scores else ""
+            click.echo(f"{status} | {names.get(image_id, image_id)} | {n_objects} objects{f1}")
+        for image_id in result["missing"]:
+            click.echo(f"no result | {image_id}")
+        summary = result["metrics"].get("summary")
+        if summary:
+            click.echo("summary | " + ", ".join(f"{k} {v}" for k, v in summary.items()))
+        label = runs.run_label(run["id"])
+        click.echo(f"{result['status']} | run {run['id']} | {result['run_status']} | "
+                   f"{len(result['rows'])} images | label {label}")
+        if not apply:
+            click.echo("DRY RUN: nothing written.")
+
 
 def filter_params(ds):
     """``{query parameter: label}`` of the dataset's filters, in config order."""

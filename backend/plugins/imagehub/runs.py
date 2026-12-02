@@ -367,3 +367,242 @@ def start_run(cur, ds, filters, owner_id, sidecar, parameters, *, tool="cellpose
     folder = write_run_folder(run_dir, run_id, manifest, weights_bytes, sidecar["name"])
     return {**result, "status": "started", "run_id": run_id, "folder": folder,
             "image_ids": image_ids, "skipped": skipped, "manifest": manifest}
+
+
+# ── Results ───────────────────────────────────────────────────────────────────
+
+RESULTS_FORMAT = "imagehub-results/1"
+RESULTS_FILE = "results.json"
+CLOSING = ("done", "failed")
+IMAGE_METRICS = {"precision": float, "recall": float, "f1": float, "n_true": int, "n_pred": int}
+SUMMARY_METRICS = {**IMAGE_METRICS, "n_images": int}
+MAX_PROBLEMS = 20  # listed in the error; more are counted
+
+
+def run_label(run_id):
+    """The annotator label of a run's annotations."""
+    return f"run-{str(run_id)[:8]}"
+
+
+def load_run(cur, run_id):
+    cur.execute(
+        "SELECT id, owner_id, dataset, tool, status, selection, code_commit, finished_at "
+        "FROM _fd.imagehub_runs WHERE id = %s", (run_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    columns = ("id", "owner_id", "dataset", "tool", "status", "selection", "code_commit",
+               "finished_at")
+    run = dict(zip(columns, row))
+    run["id"], run["owner_id"] = str(run["id"]), str(run["owner_id"])
+    return run
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value \
+        and value not in (float("inf"), float("-inf"))
+
+
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _check_metrics(metrics, spec, where, problems):
+    if not isinstance(metrics, dict):
+        problems.append(f"{where}: must be an object")
+        return
+    unknown = sorted(set(metrics) - set(spec) - {"iou_threshold"})
+    if unknown:
+        problems.append(f"{where}: unknown keys {unknown}")
+    for key, kind in spec.items():
+        value = metrics.get(key)
+        if kind is int and not _whole(value):
+            problems.append(f"{where}.{key}: must be a whole number >= 0")
+        elif kind is float and not (_number(value) and 0 <= value <= 1):
+            problems.append(f"{where}.{key}: must be a number from 0 to 1")
+    if "iou_threshold" in metrics and metrics["iou_threshold"] != 0.5:
+        problems.append(f"{where}.iou_threshold: must be 0.5")
+
+
+def _check_polygon(region, where, problems):
+    shape = region.get("shape_attributes") if isinstance(region, dict) else None
+    if not isinstance(shape, dict) or shape.get("name") != "polygon":
+        problems.append(f"{where}: must be a VIA polygon region")
+        return
+    xs, ys = shape.get("all_points_x"), shape.get("all_points_y")
+    if not (isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys) >= 3
+            and all(_number(v) and v >= 0 for v in xs + ys)):
+        problems.append(f"{where}: needs all_points_x and all_points_y, equally long, "
+                        "at least 3 points, numbers >= 0")
+    if not isinstance(region.get("region_attributes", {}), dict):
+        problems.append(f"{where}.region_attributes: must be an object")
+
+
+def validate_results(results, run):
+    """Check a results.json against its run. Returns ``(images, missing)``: the
+    image entries in file order, and the run's image ids it has no entry for.
+    Raises RunError listing what is wrong."""
+    problems = []
+    if not isinstance(results, dict) or results.get("format") != RESULTS_FORMAT:
+        raise RunError(f"{RESULTS_FILE}: format must be {RESULTS_FORMAT!r}")
+    if results.get("run_id") != run["id"]:
+        problems.append(f"run_id: {results.get('run_id')!r} is not this run ({run['id']})")
+    status = results.get("status", "done")
+    if status not in CLOSING:
+        problems.append(f"status: must be one of {list(CLOSING)}")
+    if status == "done" and not isinstance(results.get("tool_version"), str):
+        problems.append("tool_version: a done run needs the tool's version as text")
+    for key in ("environment", "timings"):
+        if not isinstance(results.get(key, {}), dict):
+            problems.append(f"{key}: must be an object")
+    commit = results.get("code_commit")
+    if commit is not None and not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{7,40}", commit)):
+        problems.append("code_commit: must be a git commit (hex)")
+    if "error" in results and not isinstance(results["error"], str):
+        problems.append("error: must be text")
+    with_truth = bool((run["selection"] or {}).get("ground_truth_label"))
+    if "summary" in results:
+        if not with_truth:
+            problems.append("summary: this run has no ground truth to score against")
+        else:
+            _check_metrics(results["summary"], SUMMARY_METRICS, "summary", problems)
+
+    allowed = (run["selection"] or {}).get("image_ids") or []
+    images = results.get("images", [])
+    if not isinstance(images, list):
+        problems.append("images: must be a list")
+        images = []
+    if status == "done" and not images:
+        problems.append("images: a done run needs at least one image")
+    seen = set()
+    for n, image in enumerate(images):
+        where = f"images[{n}]"
+        if not isinstance(image, dict):
+            problems.append(f"{where}: must be an object")
+            continue
+        image_id = image.get("image_id")
+        if image_id not in allowed:
+            problems.append(f"{where}.image_id: {image_id!r} is not an image of this run")
+        elif image_id in seen:
+            problems.append(f"{where}.image_id: {image_id} appears twice")
+        seen.add(image_id)
+        regions = image.get("regions")
+        if not isinstance(regions, list):
+            problems.append(f"{where}.regions: must be a list")
+            regions = []
+        for k, region in enumerate(regions):
+            _check_polygon(region, f"{where}.regions[{k}]", problems)
+        if image.get("n_objects") != len(regions):
+            problems.append(f"{where}.n_objects: must equal the number of regions ({len(regions)})")
+        mask = image.get("mask_sha256")
+        if mask is not None and not (isinstance(mask, str) and SHA256.match(mask)):
+            problems.append(f"{where}.mask_sha256: must be a sha256 or null")
+        if "metrics" in image:
+            if not with_truth:
+                problems.append(f"{where}.metrics: this run has no ground truth to score against")
+            else:
+                _check_metrics(image["metrics"], IMAGE_METRICS, f"{where}.metrics", problems)
+                if isinstance(image["metrics"], dict) and \
+                        image["metrics"].get("n_pred") != len(regions):
+                    problems.append(f"{where}.metrics.n_pred: must equal the number of regions")
+    if problems:
+        shown = problems[:MAX_PROBLEMS]
+        more = len(problems) - len(shown)
+        raise RunError(f"{RESULTS_FILE} has {len(problems)} problem(s):\n  "
+                       + "\n  ".join(shown) + (f"\n  ... and {more} more" if more else ""))
+    return images, [i for i in allowed if i not in seen]
+
+
+def read_results(folder):
+    path = os.path.join(folder, RESULTS_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        raise RunError(f"no {RESULTS_FILE} in {folder}") from None
+    except ValueError as exc:
+        raise RunError(f"{path} is not JSON: {exc}") from None
+
+
+def import_results(cur, folder, actor, *, apply=False):
+    """Check ``<folder>/results.json`` and, with ``apply``, write its regions as
+    annotations of the run and close the run. Caller commits.
+
+    ``actor`` must own the run, or be an admin. The annotations belong to the run's
+    owner, so they go with the run. A closed run is left as it is: importing again
+    changes nothing.
+
+    Returns ``{"status", "run", "rows", "missing", "metrics"}``; status is
+    ``closed already``, ``would import`` or ``imported``; ``rows`` is
+    ``[(image_id, n_objects, status)]``.
+    """
+    results = read_results(folder)
+    run_id = results.get("run_id") if isinstance(results, dict) else None
+    if not isinstance(run_id, str) or os.path.basename(os.path.normpath(folder)) != run_id:
+        raise RunError(f"{RESULTS_FILE}: run_id must be the run folder's name")
+    try:
+        run = load_run(cur, str(uuid.UUID(run_id)))
+    except ValueError:
+        run = None
+    if run is None:
+        raise RunError(f"no run {run_id}")
+    if actor_role(cur, actor) != "admin" and run["owner_id"] != actor:
+        raise RunError(f"run {run_id} belongs to someone else")
+    if run["status"] != "running":
+        return {"status": "closed already", "run": run, "rows": [], "missing": [], "metrics": {}}
+    images, missing = validate_results(results, run)
+    cur.execute("SELECT id FROM _fd.imagehub_images WHERE id = ANY(%s::uuid[])",
+                ([i["image_id"] for i in images],))
+    present = {str(row[0]) for row in cur.fetchall()}
+    gone = [i["image_id"] for i in images if i["image_id"] not in present]
+    if gone:
+        raise RunError(f"{len(gone)} image(s) of this run were deleted since it started: "
+                       + ", ".join(gone[:5]))
+
+    status = results.get("status", "done")
+    metrics = {
+        "n_objects": sum(i["n_objects"] for i in images),
+        "missing_image_ids": missing,
+        "timings": results.get("timings", {}),
+        "images": {i["image_id"]: {"n_objects": i["n_objects"], "mask_sha256": i.get("mask_sha256"),
+                                   **({"metrics": i["metrics"]} if "metrics" in i else {})}
+                   for i in images},
+    }
+    if "summary" in results:
+        metrics["summary"] = results["summary"]
+    if "error" in results:
+        metrics["error"] = results["error"]
+    result = {"status": "would import", "run": run, "missing": missing, "metrics": metrics,
+              "run_status": status,
+              "rows": [(i["image_id"], i["n_objects"], "would write") for i in images]}
+    if not apply:
+        return result
+
+    label, source_file = run_label(run["id"]), f"run:{run['id']}"
+    rows = []
+    for image in images:
+        cur.execute(
+            "INSERT INTO _fd.imagehub_annotations "
+            "(owner_id, image_id, annotator_label, source, regions, source_file, run_id) "
+            "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s) "
+            "ON CONFLICT (image_id, annotator_label, source_file) DO UPDATE "
+            "SET regions = EXCLUDED.regions, updated_at = now() "
+            "WHERE _fd.imagehub_annotations.regions IS DISTINCT FROM EXCLUDED.regions "
+            "RETURNING (xmax = 0)",
+            (run["owner_id"], image["image_id"], label, run["tool"],
+             json.dumps(image["regions"]), source_file, run["id"]),
+        )
+        returned = cur.fetchone()
+        rows.append((image["image_id"], image["n_objects"],
+                     "unchanged" if returned is None else "inserted" if returned[0] else "updated"))
+    cur.execute(
+        "UPDATE _fd.imagehub_runs SET status = %s, tool_version = %s, environment = %s::jsonb, "
+        "code_commit = COALESCE(code_commit, %s), metrics = %s::jsonb, finished_at = now(), "
+        "updated_at = now() WHERE id = %s AND status = 'running'",
+        (status, results.get("tool_version"), json.dumps(results.get("environment", {})),
+         results.get("code_commit"), json.dumps(metrics), run["id"]),
+    )
+    if cur.rowcount != 1:
+        raise RunError(f"run {run['id']} was closed while importing; nothing written")
+    return {**result, "status": "imported", "rows": rows}
