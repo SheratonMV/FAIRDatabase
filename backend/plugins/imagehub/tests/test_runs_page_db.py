@@ -32,6 +32,7 @@ def test_the_page_shows_the_run_behind_an_annotation(emails):
             in block)
     assert "Parameters: <code>diameter=30</code>, <code>flow_threshold=0.4</code>" in block
     assert f"run-{run_id[:8]}: 2 regions" in page
+    assert "GT: 1 region\n" in page and "1 regions" not in page
     # The hand-made annotation on this image shows its file, not a run.
     assert "gt-1.json" in page and page.count("data-run=") == 1
 

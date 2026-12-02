@@ -38,7 +38,7 @@
         <input class="form-check-input" type="checkbox" checked id="overlay-{{ overlay.index }}" data-toggle-overlay="{{ overlay.index }}">
         <label class="form-check-label" for="overlay-{{ overlay.index }}">
           <span style="display: inline-block; width: .8em; height: .8em; background: {{ overlay.colour }};"></span>
-          {{ overlay.label }}: {{ overlay.shapes|length }} regions
+          {% set n = overlay.shapes|length %}{{ overlay.label }}: {{ n }} region{{ "" if n == 1 else "s" }}
           {% if overlay.not_drawn %}({{ overlay.not_drawn }} could not be drawn){% endif %}
         </label>
         {% if overlay.run %}
