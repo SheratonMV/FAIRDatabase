@@ -41,7 +41,17 @@
           {{ overlay.label }}: {{ overlay.shapes|length }} regions
           {% if overlay.not_drawn %}({{ overlay.not_drawn }} could not be drawn){% endif %}
         </label>
-        <div class="small text-muted">{{ overlay.source_file }}</div>
+        {% if overlay.run %}
+          {% set run = overlay.run %}
+          <div class="small text-muted" data-run="{{ run.id }}">
+            Run {{ run.id[:8] }}: {{ run.tool }}{% if run.tool_version %} ({{ run.tool_version }}){% endif %}, {{ run.status }}<br>
+            Model {{ run.model_name or "unnamed" }}{% if run.weights_sha256 %}, sha256 <code title="{{ run.weights_sha256 }}">{{ run.weights_sha256[:12] }}</code>{% endif %}<br>
+            Parameters:
+            {% for name, value in (run.parameters or {})|dictsort %}<code>{{ name }}={{ value|tojson }}</code>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}
+          </div>
+        {% else %}
+          <div class="small text-muted">{{ overlay.source_file }}</div>
+        {% endif %}
       </div>
     {% else %}
       <p class="text-muted mt-2">No annotations.</p>

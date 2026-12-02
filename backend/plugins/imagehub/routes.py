@@ -111,16 +111,24 @@ def _load_image(cur, image_id):
     image = dict(zip(_IMAGE_COLUMNS, row))
     image["id"] = str(image["id"])
     image["well_id"] = str(image["well_id"]) if image["well_id"] else None
+    # An annotation a run made carries that run: tool, model and parameters.
     cur.execute(
-        "SELECT id, annotator_label, source, regions, source_file "
-        "FROM _fd.imagehub_annotations WHERE image_id = %s "
-        "ORDER BY annotator_label, source_file",
+        "SELECT a.id, a.annotator_label, a.source, a.regions, a.source_file, a.run_id, "
+        "r.tool, r.tool_version, r.model_name, r.weights_sha256, r.parameters, r.status "
+        "FROM _fd.imagehub_annotations a LEFT JOIN _fd.imagehub_runs r ON r.id = a.run_id "
+        "WHERE a.image_id = %s ORDER BY a.annotator_label, a.source_file",
         (str(image_id),),
     )
     columns = [d[0] for d in cur.description]
-    image["annotations"] = [dict(zip(columns, r)) for r in cur.fetchall()]
-    for annotation in image["annotations"]:
+    run_columns = ("tool", "tool_version", "model_name", "weights_sha256", "parameters", "status")
+    image["annotations"] = []
+    for row in cur.fetchall():
+        annotation = dict(zip(columns, row))
+        run = {k: annotation.pop(k) for k in run_columns}
         annotation["id"] = str(annotation["id"])
+        annotation["run_id"] = str(annotation["run_id"]) if annotation["run_id"] else None
+        annotation["run"] = {"id": annotation["run_id"], **run} if annotation["run_id"] else None
+        image["annotations"].append(annotation)
     return image
 
 
@@ -279,6 +287,7 @@ def image_page(image_id):
             "index": index,
             "label": annotation["annotator_label"],
             "source_file": annotation["source_file"],
+            "run": annotation["run"],
             "colour": ANNOTATOR_COLOURS[index % len(ANNOTATOR_COLOURS)],
             "shapes": drawn,
             "not_drawn": len(shapes) - len(drawn),
