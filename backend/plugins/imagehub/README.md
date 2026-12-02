@@ -13,6 +13,8 @@ columns: each dataset is described by one config file (see [Datasets](#datasets)
 - **The bucket** holds only a selection, uploaded on request.
 - **The images stay in zips** on a disk and are read from there when needed. Nothing is
   unzipped.
+- **Analysis runs** of an outside tool, such as Cellpose, are recorded with their model
+  weights, parameters and results (see [Analysis runs](#analysis-runs)).
 
 Real data (images, workbooks, VIA json, reports, and the config of a real dataset) never
 goes in git. Tests use `tests/synthetic.py`.
@@ -307,13 +309,223 @@ while any csv row has a problem. A re-run with the same csv writes nothing. Each
 | `catalog_not_parsed.csv` | Images with another name form, such as screenshots |
 | `catalog_nested_not_opened.csv` | Nested archives that were not opened |
 
+## Analysis runs
+
+A run is one pass of an outside tool, such as Cellpose, over a selection of images.
+The tool runs on the host, in its own Python environment; imagehub keeps the model
+weights, says what to run on, and stores what came out. It computes nothing itself:
+regions and metrics are stored as the tool reports them.
+
+1. `add-model` puts the weights in the bucket `imagehub-models` and prints their sha256.
+2. `run-start` records the run (status `running`) and writes a run folder with
+   `manifest.json` and a copy of the weights.
+3. The tool reads the manifest, segments the images and writes `results.json` into
+   the same folder.
+4. `run-import` checks `results.json`, writes the regions as annotations and closes the
+   run (`done` or `failed`).
+
+Without `--apply` none of the three commands writes anything. Running `add-model` or
+`run-import` again changes nothing; `run-start` makes a new run each time, but refuses
+while a matching run is still running (see below).
+
+### 7. Add model weights
+
+```bash
+cp cellpose_organoid backend/uploads/          # on the host: the container sees uploads/
+$SP add-model --file uploads/cellpose_organoid --name cellpose_organoid \
+    --source-url https://example.org/organoid-model --licence CC-BY-4.0
+$SP add-model --file uploads/cellpose_organoid --name cellpose_organoid \
+    --source-url https://example.org/organoid-model --licence CC-BY-4.0 \
+    --as you@example.org --apply
+```
+
+The weights go to `models/<sha256>_<name>`, next to a sidecar `models/<sha256>.json`
+(format `imagehub-model/1`: `sha256`, `name`, `weights_path`, `size_bytes`,
+`source_url`, `licence`, `added_by`, `added_at`). The sidecar is keyed on the sha256
+alone, so a run finds a model from its sha256; it is written last, so a model counts as
+present only when both files are there. The same bytes are never uploaded twice, under
+any name: the second time prints `exists` with the first name. The name may hold
+letters, digits, `.`, `_` and `-`; files over 64 MB (the bucket's limit) are refused.
+
+**Models have no owner.** The bucket is private, but any admin or curator can start a
+run with any model's sha256. Record the source and licence when you add it.
+
+### 8. Start a run
+
+```bash
+$SP run-start --as you@example.org --model <sha256> --params params.json \
+    --experiment "<name>" --ground-truth AA
+$SP run-start --as you@example.org --model <sha256> --params params.json \
+    --experiment "<name>" --ground-truth AA --apply
+```
+
+`--params` is a JSON object with the tool's parameters, stored as given. The selection
+takes the same filters as `export` (`--list-filters` shows them) and the same scope as
+the pages: a curator gets only their own images, an admin everyone's. `--max-images`
+(default 500) caps it. `--tool` defaults to `cellpose`. `--ground-truth <annotator>`
+puts that annotator's hand-made regions in the manifest, per image, so the tool can
+score itself.
+
+Images that are not on the disk are skipped with a warning, also when they are in the
+bucket: the tool reads the zips. While a run with the same owner, model, parameters and
+images is still running, a second one is refused; once it is `done` or `failed`, the
+same run can be started again on purpose, for a reproducibility check.
+
+The run folder is `backend/uploads/imagehub-runs/<run id>/` (in the container
+`/app/backend/uploads/...`). The Flask container runs as root, so the folder is handed
+to the owner of `uploads/`, and the tool on the host can write to it.
+
+### The run folder: manifest.json
+
+Format `imagehub-run/1`:
+
+| Key | Holds |
+|---|---|
+| `format` | `"imagehub-run/1"` |
+| `run_id` | The run's id; also the folder's name |
+| `dataset`, `tool` | The dataset id and the tool, e.g. `"cellpose"` |
+| `parameters` | The `--params` object |
+| `weights` | `{"sha256", "file", "name"}`: `file` is the weights' file name in this folder |
+| `ground_truth_label` | The `--ground-truth` annotator, or `null` |
+| `nested_separator` | `"!/"`: a `source_member` with it is `<nested zip>!/<member>` |
+| `images` | One entry per image: `image_id`, `source_zip` (relative to the disk, `/mnt/d` by default), `source_member`, `width`, `height`, and with ground truth also `ground_truth` |
+
+`ground_truth` is the annotator's VIA regions exactly as stored: polygons, but also
+ellipses, circles and rectangles, all in image pixels, all files of that annotator for
+the image together; `null` when the annotator did not annotate that image. The tool
+rasterizes them itself.
+
+### The tool's answer: results.json
+
+Format `imagehub-results/1`, written into the run folder:
+
+| Key | Holds |
+|---|---|
+| `format` | `"imagehub-results/1"` |
+| `run_id` | Must be the run folder's name |
+| `status` | `"done"` (default) or `"failed"` |
+| `error` | Optional text, for a failed run |
+| `tool_version` | Text; needed for a done run |
+| `code_commit` | Optional git commit of the tool's code; kept only when the run has none (the server's image has no git, so it usually has none) |
+| `environment` | Optional object: Python, library versions, GPU, ... |
+| `timings` | Optional object, e.g. `{"total_seconds": 12.5}` |
+| `images` | Per image: `image_id`, `regions` (VIA polygon regions), `n_objects` (the number of regions), `mask_sha256` (of the tool's label mask, or `null`), and for a run with ground truth optionally `metrics` |
+| `summary` | Optional, only for a run with ground truth: the metrics over all images, plus `n_images` |
+
+`metrics` holds `precision`, `recall` and `f1` (numbers from 0 to 1, at IoU 0.5),
+`n_true` and `n_pred` (whole numbers; `n_pred` must equal the number of regions) and
+optionally `iou_threshold`, which must be `0.5`. They are checked for type and range
+only, not against each other or the ground truth.
+
+### 9. Import the results
+
+```bash
+$SP run-import uploads/imagehub-runs/<run id> --as you@example.org
+$SP run-import uploads/imagehub-runs/<run id> --as you@example.org --apply
+```
+
+Nothing is written unless the whole file is right: every image must be one of the run's
+images and appear once, every region a VIA polygon of at least 3 points, and so on; all
+problems are listed together. With `--apply` each image's regions become one annotation
+with source the run's tool, `annotator_label` `run-<first 8 characters of the run id>`,
+`source_file` `run:<run id>` and the `run_id`; an image where the tool found nothing
+gets an annotation without regions, so the run shows it was processed. The run then gets
+its status, tool version, environment and `metrics`: the summary, the timings, per image
+`n_objects`, `mask_sha256` and its metrics, and `missing_image_ids` for images the file
+has no entry for. A closed run is left as it is.
+
+The image page shows, for an annotation made by a run, the run, the model name, the
+weights' sha256 (short; the full value on hover) and the parameters.
+
+### Deleting a run
+
+`DELETE /imagehub/api/runs/<id>` removes the run, the annotations it made and its run
+folder. Hand-made annotations and the model weights stay.
+
+### Who owns a run
+
+A run belongs to the `--as` user who started it, and so do the annotations it makes,
+also when an admin imports the results. Only that user or an admin may import or delete
+it. An admin's run on other users' images belongs to the admin, and so do its
+annotations on those images.
+
+### Example
+
+Invented values throughout; ids and hashes are shortened with `…`. `params.json`:
+
+```json
+{"diameter": 30, "flow_threshold": 0.4, "cellprob_threshold": 0.0}
+```
+
+```text
+$ $SP run-start --as you@example.org --model 3f9a0c4e…b71d --params params.json --experiment "Exp 12" --ground-truth AA --apply
+skipped | VID7_C4_1_02d00h00m.tif | in the bucket only: the disk is not connected
+started | 2 images | 1 skipped | model cellpose_organoid 3f9a0c4e51d2
+run: 0b6e2f1a-7c3d-4e5f-9a8b-1c2d3e4f5a6b
+folder: uploads/imagehub-runs/0b6e2f1a-7c3d-4e5f-9a8b-1c2d3e4f5a6b
+```
+
+`manifest.json`:
+
+```json
+{
+  "format": "imagehub-run/1",
+  "run_id": "0b6e2f1a-7c3d-4e5f-9a8b-1c2d3e4f5a6b",
+  "dataset": "spheroid_example",
+  "tool": "cellpose",
+  "parameters": {"diameter": 30, "flow_threshold": 0.4, "cellprob_threshold": 0.0},
+  "weights": {"sha256": "3f9a0c4e…b71d", "file": "cellpose_organoid", "name": "cellpose_organoid"},
+  "ground_truth_label": "AA",
+  "nested_separator": "!/",
+  "images": [
+    {"image_id": "5d1c…", "source_zip": "Exp 12.zip", "source_member": "Exp 12/VID7_C2_1_02d00h00m.tif",
+     "width": 1408, "height": 1040,
+     "ground_truth": [{"shape_attributes": {"name": "ellipse", "cx": 610, "cy": 498, "rx": 41, "ry": 37},
+                       "region_attributes": {}}]},
+    {"image_id": "8e4f…", "source_zip": "Exp 12.zip", "source_member": "Exp 12/VID7_C3_1_02d00h00m.tif",
+     "width": 1408, "height": 1040, "ground_truth": null}
+  ]
+}
+```
+
+`results.json`, written by the tool:
+
+```json
+{
+  "format": "imagehub-results/1",
+  "run_id": "0b6e2f1a-7c3d-4e5f-9a8b-1c2d3e4f5a6b",
+  "status": "done",
+  "tool_version": "cellpose 3.1.1",
+  "code_commit": "4b8d2e6f0a1c3e5a7c9e1b3d5f7a9c1e3b5d7f9a",
+  "environment": {"python": "3.11.9", "torch": "2.5.1", "gpu": "none"},
+  "timings": {"total_seconds": 41.2},
+  "images": [
+    {"image_id": "5d1c…", "n_objects": 1, "mask_sha256": "9c0e…",
+     "regions": [{"shape_attributes": {"name": "polygon", "all_points_x": [572, 650, 648, 575],
+                                       "all_points_y": [462, 465, 533, 530]}, "region_attributes": {}}],
+     "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0, "n_true": 1, "n_pred": 1}},
+    {"image_id": "8e4f…", "n_objects": 0, "mask_sha256": "e3b0…", "regions": []}
+  ],
+  "summary": {"precision": 1.0, "recall": 1.0, "f1": 1.0, "n_true": 1, "n_pred": 1, "n_images": 1}
+}
+```
+
+```text
+$ $SP run-import uploads/imagehub-runs/0b6e2f1a-7c3d-4e5f-9a8b-1c2d3e4f5a6b --as you@example.org --apply
+inserted | VID7_C2_1_02d00h00m.tif | 1 object | f1 1.000
+inserted | VID7_C3_1_02d00h00m.tif | 0 objects
+summary | precision 1.0, recall 1.0, f1 1.0, n_true 1, n_pred 1, n_images 1
+imported | run 0b6e2f1a-7c3d-4e5f-9a8b-1c2d3e4f5a6b | done | 2 images | label run-0b6e2f1a
+```
+
 ## Query
 
 ### Pages
 
 `/imagehub/ui` has the filters and columns of the dataset's `ui` section, plus minimum
 regions (one annotator must reach it), annotated only and in bucket. Click an image for
-its annotations and sample row. Thumbnails show only for images in the bucket.
+its annotations and sample row; an annotation made by a run also shows that run's model
+and parameters. Thumbnails show only for images in the bucket.
 `/imagehub/api/images` takes the same filters and returns JSON, with the image and
 sample fields of each image.
 
@@ -334,9 +546,10 @@ its grants and policies at the next start; no data is touched. An
 |---|---|
 | `_fd.imagehub_wells` | One row per sample row: `dataset`, its source position, `fields` (the config's fields) and `props` (all other sheet columns under their own header) |
 | `_fd.imagehub_images` | One row per image file: `dataset`, `fields` (from the file name), `experiment`, `well_id`, `match_status`, `source_zip`, `source_member`, `storage_path` |
-| `_fd.imagehub_annotations` | `image_id`, `annotator_label`, `regions`, `source_file`, `source_storage_path` |
+| `_fd.imagehub_annotations` | `image_id`, `annotator_label`, `regions`, `source_file`, `source_storage_path`, `run_id` (null for hand-made annotations) |
 | `_fd.imagehub_legends` | Legend sheets, as documentation |
 | `_fd.imagehub_exports` | Who exported what, and what was missing |
+| `_fd.imagehub_runs` | One row per analysis run: `tool`, `tool_version`, `model_name`, `weights_sha256`, `weights_path`, `parameters`, `selection` (the filter and the image ids), `n_images`, `environment`, `code_commit`, `status`, `metrics`, `started_at`, `finished_at` |
 
 **Legacy columns.** `imagehub_wells` and `imagehub_images` still have the typed columns
 of the first dataset: `vid`, `vids`, `well`, `volgnummer`, `treatment_raw`,
@@ -457,13 +670,15 @@ folder: the config check, the catalog, upload, export and a folder that is gone.
 sheets. `test_extra_values.py`, `test_extra_catalog_db.py` and `test_extra_values_db.py` cover
 extra image fields: the csv check, the import, the catalog keeping them, and the
 pages, filters, sort and export showing them. `test_end_to_end.py` runs the
-whole flow through the real commands. `dashboard_smoke.js` renders every tab without a
+whole flow through the real commands. `test_runs_*.py` cover analysis runs: the table,
+`add-model`, `run-start`, `run-import`, the delete route and the image page, with
+random bytes as model weights. `dashboard_smoke.js` renders every tab without a
 browser, so charts still need a look by eye.
 
 ## Layout
 
 ```
-plugin.py             manifest: tables, bucket, roles, sidebar entry
+plugin.py             manifest: tables, buckets, roles, sidebar entry
 config.py             loads and checks the dataset configs
 rules.py              runs a config: value steps, file name parsing
 routes.py             pages and API
@@ -472,6 +687,7 @@ ingest.py             sample rows, catalog, upload, VIA import; zips and folders
 draft.py              drafts a dataset config (flask imagehub init)
 values.py             extra image values from a csv (import-values)
 export.py             the export zip
+runs.py               analysis runs: model weights, run folders, results
 dashboard.py          builds dashboard.html from dashboard_assets/
 helpers.py            pure functions: parsing, filters, display
 datasets/             dataset configs; datasets/local/ is git-ignored
