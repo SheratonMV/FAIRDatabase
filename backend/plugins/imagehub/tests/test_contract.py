@@ -165,10 +165,15 @@ def test_the_old_query_role_is_removed_and_no_rows_are(app):
 def test_manifest_follows_the_contract():
     assert PLUGIN.name == "imagehub" and PLUGIN.table_prefix == "imagehub_"
     assert PLUGIN.nav["label"] == "Image hub"
-    bucket = PLUGIN.storage_buckets[0]
-    assert bucket["id"] == "imagehub-images" and bucket["public"] is False
-    assert {"image/jpeg", "image/png", "image/tiff", "application/json"} == bucket["mime_whitelist"]
-    assert bucket["size_limit"] == 50 * 1024 * 1024
+    images, models = PLUGIN.storage_buckets
+    assert images["id"] == "imagehub-images" and images["public"] is False
+    assert {"image/jpeg", "image/png", "image/tiff", "application/json"} == images["mime_whitelist"]
+    assert images["size_limit"] == 50 * 1024 * 1024
+    # Model weights and their JSON sidecars; private, and room for ~30 MB files.
+    assert models["id"] == "imagehub-models" and models["public"] is False
+    assert {"application/octet-stream", "application/json"} == models["mime_whitelist"]
+    assert models["size_limit"] == 64 * 1024 * 1024
+    assert PLUGIN.sql_migrations[-1] == "sql/005_runs.sql"
 
 
 def test_every_table_has_the_required_columns(app):
@@ -183,6 +188,7 @@ def test_every_table_has_the_required_columns(app):
         db.rollback()
     assert set(tables) == {
         "imagehub_wells", "imagehub_images", "imagehub_annotations", "imagehub_legends", "imagehub_exports",
+        "imagehub_runs",
     }
     for table, columns in tables.items():
         assert {"id", "owner_id", "created_at", "updated_at"} <= set(columns), table
