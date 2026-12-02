@@ -4,6 +4,7 @@ Commands get their connection the way a request does, so audit rows land in
 ``g.db`` and join the transaction of the change they record.
 """
 import collections
+import json
 import os
 
 import click
@@ -522,6 +523,83 @@ def register(routes):
         click.echo(f"sha256: {result['sha256']}")
         if result["status"] == "would add":
             click.echo("DRY RUN: nothing uploaded.")
+
+    @routes.cli.command("run-start", context_settings={
+        "ignore_unknown_options": True, "allow_extra_args": True,
+    })
+    @dataset_option
+    @click.option("--as", "email", required=True, help="Admin or curator email: the run's owner.")
+    @click.option("--model", "sha256", required=True, help="sha256 of weights from add-model.")
+    @click.option("--params", "params_path", required=True,
+                  type=click.Path(exists=True, dir_okay=False),
+                  help="JSON file with the tool's parameters (an object).")
+    @click.option("--tool", default="cellpose", show_default=True)
+    @click.option("--ground-truth", "ground_truth_label", metavar="ANNOTATOR",
+                  help="Put this annotator's regions in the manifest, per image.")
+    @click.option("--min-regions", "min_regions", help="At least this many regions from one annotator.")
+    @click.option("--annotated", is_flag=True)
+    @click.option("--in-bucket", "in_bucket", is_flag=True)
+    @click.option("--max-images", default=runs.MAX_RUN_IMAGES, show_default=True)
+    @click.option("--list-filters", is_flag=True, help="Show the dataset's filters and stop.")
+    @click.option("--apply", is_flag=True,
+                  help="Record the run and write its folder. Without it nothing is written.")
+    @click.pass_context
+    def run_start(ctx, dataset_id, email, sha256, params_path, tool, ground_truth_label,
+                  max_images, list_filters, apply, **builtin):
+        """Start an analysis run on a selection: the same filters as export.
+
+        Writes uploads/imagehub-runs/<run id>/ with manifest.json and a copy of
+        the weights, for a tool outside FAIRDatabase to run on. Images that are
+        not on the disk are skipped with a warning. A run with the same model,
+        parameters and images is refused while it is still running.
+        """
+        ds = _dataset(dataset_id)
+        params = filter_params(ds)
+        if list_filters:
+            for param, label in params.items():
+                click.echo(f"--{param.replace('_', '-')} | {label}")
+            return
+        filters = {k: ("1" if v is True else v) for k, v in builtin.items() if v}
+        filters.update(_parse_filters(ctx.args, params))
+        try:
+            with open(params_path, encoding="utf-8") as fh:
+                parameters = json.load(fh)
+        except ValueError as exc:
+            raise click.ClickException(f"{params_path} is not JSON: {exc}")
+        with current_app.test_request_context("/"):
+            current_app.preprocess_request()
+            try:
+                with g.db.cursor() as cur:
+                    owner = actor_id(cur, email)
+                    sidecar = runs.find_model(sha256)
+                    if sidecar is None:
+                        raise runs.RunError(f"no model with sha256 {sha256}: add it with add-model")
+                    result = runs.start_run(
+                        cur, ds, filters, owner, sidecar, parameters, tool=tool,
+                        ground_truth_label=ground_truth_label, max_images=max_images,
+                        apply=apply,
+                    )
+                    if apply:
+                        record("imagehub_runs", actor=owner, action="start", after={
+                            "id": result["run_id"], "dataset": ds.id, "tool": tool,
+                            "weights_sha256": sha256, "n_images": len(result["image_ids"]),
+                        })
+            except runs.RunError as exc:
+                g.db.rollback()
+                raise click.ClickException(str(exc))
+            g.db.commit()
+        for skipped in result["skipped"]:
+            click.echo(f"skipped | {skipped['original_name']} | {skipped['reason']}")
+        click.echo(f"{result['status']} | {len(result['image_ids'])} images | "
+                   f"{len(result['skipped'])} skipped | model {sidecar['name']} {sha256[:12]}")
+        if apply:
+            click.echo(f"run: {result['run_id']}")
+            click.echo(f"folder: {result['folder']}")
+        else:
+            if result.get("duplicate_of"):
+                click.echo(f"note: run {result['duplicate_of']} with this model, these "
+                           "parameters and these images is still running; --apply will refuse.")
+            click.echo("DRY RUN: nothing written.")
 
 
 def filter_params(ds):

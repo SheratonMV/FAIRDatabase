@@ -12,17 +12,31 @@ Model weights are content-addressed in the bucket ``imagehub-models``:
   sha256 alone, so a run can find a model from its sha256: the storage helpers
   of the kernel cannot list a bucket. It is written last, so a model counts as
   present only when both files are there.
+
+A run starts with ``start_run``: it records the run (status running) and writes a
+run folder ``uploads/imagehub-runs/<run id>/`` with ``manifest.json`` (format
+``imagehub-run/1``) and a copy of the weights. The folder is under ``uploads/``,
+which the Flask container and the host both see, and it is handed to the owner
+of ``uploads/``, so a tool on the host can write its results next to it.
 """
 import datetime
 import hashlib
+import io
 import json
+import os
 import re
+import shutil
+import subprocess
+import uuid
+import zipfile
 
 import requests
+from PIL import Image, UnidentifiedImageError
 
 from kernel.storage import signed_url, upload_stream
 
-from .export import bucket_bytes
+from . import ingest
+from .export import ImageReader, bucket_bytes, select_export_images
 
 MODELS_BUCKET = "imagehub-models"
 MODEL_FORMAT = "imagehub-model/1"
@@ -134,3 +148,222 @@ def add_model(content, name, *, source_url=None, licence=None, actor=None, apply
     upload_stream(MODELS_BUCKET, sidecar_key, json.dumps(sidecar, indent=2).encode("utf-8"),
                   "application/json", upsert=True)
     return {**result, "status": "added", "weights_path": weights_path}
+
+
+# ── Runs ──────────────────────────────────────────────────────────────────────
+
+RUN_DIR = "uploads/imagehub-runs"
+RUN_FORMAT = "imagehub-run/1"
+MAX_RUN_IMAGES = 500
+TOOL_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,49}$")
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def actor_role(cur, user_id):
+    cur.execute("SELECT role::text FROM _fd.user_roles WHERE user_id = %s", (user_id,))
+    row = cur.fetchone()
+    return row[0] if row else None
+
+
+def code_commit():
+    """The git commit of this plugin's code, or None where git cannot tell (as in
+    the image, which has no .git): results.json can then supply it."""
+    try:
+        out = subprocess.run(["git", "-C", PLUGIN_DIR, "rev-parse", "HEAD"],
+                             capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    commit = out.stdout.strip()
+    return commit if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", commit) else None
+
+
+def split_by_disk(images, disk_root):
+    """``(on the disk, skipped)``: a run reads its images from the disk only."""
+    on_disk, skipped = [], []
+    for image in images:
+        if os.path.exists(os.path.join(disk_root, image["source_zip"])):
+            on_disk.append(image)
+        else:
+            reason = ("in the bucket only: the disk is not connected" if image["storage_path"]
+                      else "not on the disk")
+            skipped.append({"image_id": image["id"], "original_name": image["original_name"],
+                            "reason": reason})
+    return on_disk, skipped
+
+
+def ground_truth(cur, image_ids, label):
+    """``{image_id: regions}`` of one annotator's own annotations (not a run's), all
+    of that annotator's files for an image together, in source file order."""
+    cur.execute(
+        "SELECT image_id, regions FROM _fd.imagehub_annotations "
+        "WHERE image_id = ANY(%s::uuid[]) AND annotator_label = %s AND run_id IS NULL "
+        "ORDER BY image_id, source_file",
+        (list(image_ids), label),
+    )
+    regions = {}
+    for image_id, rows in cur.fetchall():
+        regions.setdefault(str(image_id), []).extend(rows or [])
+    return regions
+
+
+def running_duplicate(cur, owner_id, dataset, sha256, parameters, image_ids):
+    """The id of a running run of this owner with the same model, parameters and
+    images, or None. A done or failed run does not count: a rerun is allowed."""
+    cur.execute(
+        "SELECT id FROM _fd.imagehub_runs WHERE status = 'running' AND owner_id = %s "
+        "AND dataset = %s AND weights_sha256 = %s AND parameters = %s::jsonb "
+        "AND selection -> 'image_ids' = %s::jsonb ORDER BY started_at LIMIT 1",
+        (owner_id, dataset, sha256, json.dumps(parameters), json.dumps(list(image_ids))),
+    )
+    row = cur.fetchone()
+    return str(row[0]) if row else None
+
+
+def image_entries(images, reader, regions=None):
+    """Manifest entries, with each image's size read from the disk. Returns
+    ``(entries, unreadable)``. With ``regions`` (ground truth asked for) every
+    entry has ``ground_truth``: that annotator's regions, or None."""
+    entries, unreadable = [], []
+    for image in images:
+        try:
+            with Image.open(io.BytesIO(reader.from_disk(image))) as picture:
+                width, height = picture.size
+        except (OSError, KeyError, zipfile.BadZipFile, UnidentifiedImageError) as exc:
+            reason = "cannot be read" if not isinstance(exc, FileNotFoundError) else str(exc)
+            unreadable.append({"image_id": image["id"], "original_name": image["original_name"],
+                               "reason": reason})
+            continue
+        entry = {
+            "image_id": image["id"],
+            "source_zip": image["source_zip"],
+            "source_member": image["source_member"],
+            "width": width,
+            "height": height,
+        }
+        if regions is not None:
+            entry["ground_truth"] = regions.get(image["id"])
+        entries.append(entry)
+    return entries, unreadable
+
+
+def build_manifest(run_id, dataset, tool, parameters, weights, entries, ground_truth_label):
+    """The run folder's ``manifest.json`` (format ``imagehub-run/1``). See the README."""
+    return {
+        "format": RUN_FORMAT,
+        "run_id": run_id,
+        "dataset": dataset,
+        "tool": tool,
+        "parameters": parameters,
+        "weights": weights,
+        "ground_truth_label": ground_truth_label,
+        "nested_separator": ingest.NESTED_SEPARATOR,
+        "images": entries,
+    }
+
+
+def _hand_over(path, like):
+    """Give ``path`` the owner of ``like`` when running as root, as in the container,
+    so the user on the host can write to it."""
+    if getattr(os, "geteuid", lambda: None)() != 0:
+        return
+    stat = os.stat(like)
+    os.chown(path, stat.st_uid, stat.st_gid)
+
+
+def write_run_folder(run_dir, run_id, manifest, weights_bytes, weights_file):
+    """Write ``<run_dir>/<run_id>/`` with the manifest and the weights; returns its path."""
+    uploads = os.path.dirname(os.path.abspath(run_dir))
+    if not os.path.isdir(run_dir):
+        os.makedirs(run_dir)
+        _hand_over(run_dir, uploads)
+    folder = os.path.join(run_dir, run_id)
+    os.mkdir(folder)
+    try:
+        _hand_over(folder, uploads)
+        files = {
+            "manifest.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
+            weights_file: weights_bytes,
+        }
+        for name, content in files.items():
+            path = os.path.join(folder, name)
+            with open(path, "wb") as fh:
+                fh.write(content)
+            _hand_over(path, uploads)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder
+
+
+def start_run(cur, ds, filters, owner_id, sidecar, parameters, *, tool="cellpose",
+              ground_truth_label=None, max_images=MAX_RUN_IMAGES, apply=False,
+              run_dir=None):
+    """Select the images, and with ``apply`` record the run and write its folder.
+    Caller commits; on an error nothing is written. The owner's role decides the
+    scope, as on the pages: an admin's filter sees every image, anyone else's only
+    their own.
+
+    Returns ``{"status", "run_id", "folder", "image_ids", "skipped", "manifest"}``;
+    status is ``would start`` or ``started``.
+    """
+    run_dir = run_dir or RUN_DIR
+    if not TOOL_NAME.match(tool or ""):
+        raise RunError(f"tool {tool!r}: use lowercase letters, digits, '.', '_' or '-'")
+    if not isinstance(parameters, dict):
+        raise RunError("the parameters must be a JSON object")
+    role = actor_role(cur, owner_id)
+    scope = None if role == "admin" else owner_id
+    images = select_export_images(cur, {**filters, "dataset": ds.id}, ds, scope)
+    if not images:
+        raise RunError("no images match this filter")
+    if len(images) > max_images:
+        raise RunError(f"{len(images)} images is over the limit of {max_images}. "
+                       "Narrow the filter, or raise --max-images.")
+    on_disk, skipped = split_by_disk(images, ingest.DISK_ROOT)
+    if not on_disk:
+        raise RunError(f"none of the {len(images)} images is on the disk: "
+                       f"{skipped[0]['reason']}")
+    regions = None
+    if ground_truth_label:
+        regions = ground_truth(cur, [i["id"] for i in on_disk], ground_truth_label)
+        if not regions:
+            raise RunError(f"no image in this selection has annotations by "
+                           f"{ground_truth_label!r}")
+    result = {"status": "would start", "run_id": None, "folder": None,
+              "image_ids": [i["id"] for i in on_disk], "skipped": skipped, "manifest": None}
+    sha256 = sidecar["sha256"]
+    if not apply:
+        result["duplicate_of"] = running_duplicate(cur, owner_id, ds.id, sha256, parameters,
+                                                   result["image_ids"])
+        return result
+
+    reader = ImageReader(ingest.DISK_ROOT)
+    try:
+        entries, unreadable = image_entries(on_disk, reader, regions)
+    finally:
+        reader.close()
+    skipped = skipped + unreadable
+    if not entries:
+        raise RunError("none of the selected images can be read from the disk")
+    image_ids = [e["image_id"] for e in entries]
+    duplicate = running_duplicate(cur, owner_id, ds.id, sha256, parameters, image_ids)
+    if duplicate:
+        raise RunError(f"run {duplicate} with this model, these parameters and these images "
+                       "is still running. Import its results first, or close it.")
+    weights_bytes = model_weights(sidecar)
+    run_id = str(uuid.uuid4())
+    selection = {"filter": filters, "image_ids": image_ids,
+                 "ground_truth_label": ground_truth_label, "skipped": skipped}
+    cur.execute(
+        "INSERT INTO _fd.imagehub_runs (id, owner_id, dataset, tool, model_name, "
+        "weights_sha256, weights_path, parameters, selection, n_images, code_commit) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)",
+        (run_id, owner_id, ds.id, tool, sidecar["name"], sha256, sidecar["weights_path"],
+         json.dumps(parameters), json.dumps(selection), len(entries), code_commit()),
+    )
+    weights = {"sha256": sha256, "file": sidecar["name"], "name": sidecar["name"]}
+    manifest = build_manifest(run_id, ds.id, tool, parameters, weights, entries,
+                              ground_truth_label)
+    folder = write_run_folder(run_dir, run_id, manifest, weights_bytes, sidecar["name"])
+    return {**result, "status": "started", "run_id": run_id, "folder": folder,
+            "image_ids": image_ids, "skipped": skipped, "manifest": manifest}
