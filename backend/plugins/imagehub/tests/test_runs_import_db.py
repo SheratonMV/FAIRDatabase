@@ -107,6 +107,8 @@ def test_dry_run_checks_everything_and_writes_nothing(emails):
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
     assert "would write | VID1_A1_1_00d01h00m.tif | 2 objects | f1 0.667" in lines
+    assert "would write | VID1_A2_1_00d01h00m.tif | 1 object | f1 0.667" in lines
+    assert "would write | VID1_A3_1_00d01h00m.tif | 0 objects | f1 0.000" in lines
     assert any(l.startswith("summary | precision 0.5, recall 1.0, f1 0.667") for l in lines)
     assert "DRY RUN: nothing written." in lines
     assert _annotations(emails, manifest["run_id"]) == []

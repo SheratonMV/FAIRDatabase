@@ -590,7 +590,7 @@ def register(routes):
             g.db.commit()
         for skipped in result["skipped"]:
             click.echo(f"skipped | {skipped['original_name']} | {skipped['reason']}")
-        click.echo(f"{result['status']} | {len(result['image_ids'])} images | "
+        click.echo(f"{result['status']} | {count(len(result['image_ids']), 'image')} | "
                    f"{len(result['skipped'])} skipped | model {sidecar['name']} {sha256[:12]}")
         if apply:
             click.echo(f"run: {result['run_id']}")
@@ -645,7 +645,8 @@ def register(routes):
         for image_id, n_objects, status in result["rows"]:
             scores = (per_image[image_id].get("metrics") or {})
             f1 = f" | f1 {scores['f1']:.3f}" if "f1" in scores else ""
-            click.echo(f"{status} | {names.get(image_id, image_id)} | {n_objects} objects{f1}")
+            click.echo(f"{status} | {names.get(image_id, image_id)} | "
+                       f"{count(n_objects, 'object')}{f1}")
         for image_id in result["missing"]:
             click.echo(f"no result | {image_id}")
         summary = result["metrics"].get("summary")
@@ -653,9 +654,14 @@ def register(routes):
             click.echo("summary | " + ", ".join(f"{k} {v}" for k, v in summary.items()))
         label = runs.run_label(run["id"])
         click.echo(f"{result['status']} | run {run['id']} | {result['run_status']} | "
-                   f"{len(result['rows'])} images | label {label}")
+                   f"{count(len(result['rows']), 'image')} | label {label}")
         if not apply:
             click.echo("DRY RUN: nothing written.")
+
+
+def count(n, word):
+    """``1 image``, ``2 images``, ``0 images``."""
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
 def filter_params(ds):
