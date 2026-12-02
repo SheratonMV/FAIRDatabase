@@ -15,6 +15,7 @@ from kernel.storage import signed_url
 
 from . import cli as _cli
 from . import config
+from . import runs
 from .export import MAX_IMAGES_REQUEST, ExportError, build_export, export_path
 from .helpers import (
     PAGE_SIZE,
@@ -502,3 +503,31 @@ def delete_export(export_id):
     if os.path.exists(path):
         os.remove(path)
     return jsonify({"deleted": str(export_id)})
+
+
+@routes.delete("/api/runs/<uuid:run_id>")
+@login_required(*WRITE_ROLES)
+def delete_run(run_id):
+    """Remove a run, the annotations it made and its run folder. The model weights
+    stay in the bucket: other runs may use them."""
+    with g.db.cursor() as cur:
+        denied = _check_owner(cur, "runs", run_id)
+        if denied:
+            return denied
+        cur.execute("SELECT count(*) FROM _fd.imagehub_annotations WHERE run_id = %s",
+                    (str(run_id),))
+        annotations = cur.fetchone()[0]
+        # The annotations go with it (ON DELETE CASCADE).
+        cur.execute(
+            "DELETE FROM _fd.imagehub_runs WHERE id = %s "
+            "RETURNING dataset, tool, status, weights_sha256, n_images",
+            (str(run_id),),
+        )
+        dataset, tool, status, sha256, n_images = cur.fetchone()
+        record("imagehub_runs", actor=g.user, action="delete", before={
+            "id": str(run_id), "dataset": dataset, "tool": tool, "status": status,
+            "weights_sha256": sha256, "n_images": n_images, "annotations": annotations,
+        })
+    g.db.commit()
+    return jsonify({"deleted": str(run_id), "annotations_removed": annotations,
+                    "folder_removed": runs.remove_run_folder(run_id)})

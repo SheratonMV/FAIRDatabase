@@ -369,6 +369,14 @@ def start_run(cur, ds, filters, owner_id, sidecar, parameters, *, tool="cellpose
             "image_ids": image_ids, "skipped": skipped, "manifest": manifest}
 
 
+def remove_run_folder(run_id, run_dir=None):
+    """Delete a run's folder, if it is there. Returns whether it was."""
+    folder = os.path.join(run_dir or RUN_DIR, str(uuid.UUID(str(run_id))))
+    if not os.path.isdir(folder):
+        return False
+    shutil.rmtree(folder)
+    return True
+
 # ── Results ───────────────────────────────────────────────────────────────────
 
 RESULTS_FORMAT = "imagehub-results/1"

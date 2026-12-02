@@ -30,6 +30,7 @@ ROUTES = [
     ("delete", f"/imagehub/api/annotations/{GONE}", WRITE),
     ("delete", f"/imagehub/api/wells/{GONE}", WRITE),
     ("delete", f"/imagehub/api/exports/{GONE}", WRITE),
+    ("delete", f"/imagehub/api/runs/{GONE}", WRITE),
 ]
 
 
