@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 from plugins.imagehub import config
-from plugins.imagehub.export import _Reader
+from plugins.imagehub.export import ImageReader
 from plugins.imagehub.ingest import FolderArchive, image_folders, read_member, walk_images
 from plugins.imagehub.tests import leaf
 
@@ -107,7 +107,7 @@ def test_read_member_and_the_export_reader_read_from_a_folder(tmp_path):
     member = f"{TRIAL}/LEAF-0002_day03_top.png"
     content = (tmp_path / "leaves" / TRIAL / "LEAF-0002_day03_top.png").read_bytes()
     assert read_member("leaves", member, disk) == content
-    reader = _Reader(disk)
+    reader = ImageReader(disk)
     try:
         image = {"storage_path": None, "source_zip": "leaves", "source_member": member}
         assert reader.read(image) == content
@@ -125,7 +125,7 @@ def test_a_member_cannot_leave_the_folder_or_be_missing(tmp_path, member):
 
 
 def test_a_missing_folder_reads_as_disk_not_connected(tmp_path):
-    reader = _Reader(str(tmp_path))
+    reader = ImageReader(str(tmp_path))
     with pytest.raises(FileNotFoundError):
         reader.read({"storage_path": None, "source_zip": "leaves", "source_member": "x.png"})
 

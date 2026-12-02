@@ -37,6 +37,7 @@ from .ingest import (
     write_wells,
 )
 from .rules import apply_steps
+from . import runs
 from . import values as extra_values
 
 REPORT_DIR = "uploads/imagehub-reports"
@@ -481,6 +482,46 @@ def register(routes):
         else:
             click.echo("\nNothing saved. Add --write to save the draft to "
                        f"datasets/local/{dataset_id}.yaml.")
+
+    @routes.cli.command("add-model")
+    @click.option("--file", "path", required=True, type=click.Path(exists=True, dir_okay=False),
+                  help="The weight file, as the server sees it (e.g. under uploads/).")
+    @click.option("--name", required=True,
+                  help="Short name, e.g. cellpose_organoid; part of the bucket key.")
+    @click.option("--source-url", help="Where the weights come from.")
+    @click.option("--licence", help="The licence of the weights, as stated by the source.")
+    @click.option("--as", "email", help="Admin or curator email; needed with --apply.")
+    @click.option("--apply", is_flag=True,
+                  help="Upload to the bucket. Without it nothing is written.")
+    def add_model(path, name, source_url, licence, email, apply):
+        """Put model weights in the bucket imagehub-models, by sha256.
+
+        Weights already there (same sha256) are not uploaded again, under any
+        name. Prints the sha256: run-start takes it as --model.
+        """
+        if apply and not email:
+            raise click.UsageError("--apply needs --as <email>")
+        with open(path, "rb") as fh:
+            content = fh.read()
+        with current_app.test_request_context("/"):
+            current_app.preprocess_request()
+            with g.db.cursor() as cur:
+                owner = actor_id(cur, email) if email else None
+                try:
+                    result = runs.add_model(content, name, source_url=source_url,
+                                            licence=licence, actor=owner, apply=apply)
+                except runs.RunError as exc:
+                    raise click.ClickException(str(exc))
+                if result["status"] == "added":
+                    record("imagehub_models", actor=owner, action="add", after={
+                        k: result[k] for k in ("sha256", "name", "weights_path", "size_bytes")
+                    })
+            g.db.commit()
+        click.echo(f"{result['status']} | {result['name']} | {result['size_bytes']} bytes")
+        click.echo(f"weights: {result['weights_path']}")
+        click.echo(f"sha256: {result['sha256']}")
+        if result["status"] == "would add":
+            click.echo("DRY RUN: nothing uploaded.")
 
 
 def filter_params(ds):
