@@ -198,7 +198,7 @@ def test_via_upload_view_export_and_delete(world):
     files, client, n = world["files"], world["client"], world["names"]
 
     def via(member):
-        return _run(world, "import-via", *_as(world), "--member", member, "--upload-json")
+        return _run(world, "import-via", *_as(world), "--member", member, "--apply", "--upload-json")
 
     output = via(files["via_aa"])
     assert f"inserted | {files['annotated']}" in output

@@ -39,6 +39,8 @@ from .rules import apply_steps
 from . import values as extra_values
 
 REPORT_DIR = "uploads/imagehub-reports"
+# What import-via would do, in a dry run.
+DRY_RUN_WORDS = {"inserted": "would insert", "updated": "would update"}
 # Filters of the export command that every dataset has; the others come from ui.filters.
 BUILTIN_FILTERS = {"min_regions": True, "annotated": False, "in_bucket": False}
 
@@ -349,13 +351,16 @@ def register(routes):
     @click.option("--member", required=True, help="Path of the json inside the zip.")
     @click.option("--only", help="Import one image file name only.")
     @click.option("--upload-json", is_flag=True,
-                  help="Also put the original json in the bucket, unchanged.")
-    def import_via_command(dataset_id, email, source_zip, member, only, upload_json):
-        """Link the regions of a VIA json to catalogued images.
+                  help="Also put the original json in the bucket, unchanged (with --apply).")
+    @click.option("--apply", is_flag=True,
+                  help="Write to the database. Without it nothing is written.")
+    def import_via_command(dataset_id, email, source_zip, member, only, upload_json, apply):
+        """Link the regions of a VIA json to the --as user's catalogued images.
 
         The annotator comes from the file name by the dataset's annotator_pattern
         (with the example config, set_AA.json is AA); a file with
-        no known suffix is 'unknown'.
+        no known suffix is 'unknown'. Without --apply it only reports what it
+        would do.
         """
         ds = _dataset(dataset_id)
         source_zip = source_zip or annotation_zip(ds)
@@ -365,16 +370,29 @@ def register(routes):
         with current_app.test_request_context("/"):
             current_app.preprocess_request()
             with g.db.cursor() as cur:
-                owner = actor_id(cur, email)
+                try:
+                    owner = actor_id(cur, email)
+                except ValueError as exc:
+                    raise click.ClickException(str(exc))
                 report = import_via(cur, source_zip, member, owner, only=only, dataset=ds)
-                if upload_json:
+                if upload_json and apply:
                     path = upload_via_json(cur, source_zip, member, dataset=ds)
                     record("imagehub_annotations", actor=owner, action="upload_json",
                            after={"storage_path": path})
                     click.echo(f"json in bucket: {path}")
-            g.db.commit()
+            if apply:
+                g.db.commit()
+            else:
+                g.db.rollback()
+        if not apply:
+            report = [(filename, DRY_RUN_WORDS.get(status, status)) for filename, status in report]
         for filename, status in report:
             click.echo(f"{status} | {filename}")
+        click.echo("counts: " + ", ".join(
+            f"{status} {n}" for status, n in sorted(collections.Counter(s for _, s in report).items())))
+        if not apply:
+            click.echo("DRY RUN: nothing written. Use --apply to import"
+                       + (" and to put the json in the bucket." if upload_json else "."))
 
     @routes.cli.command("export", context_settings={
         "ignore_unknown_options": True, "allow_extra_args": True,

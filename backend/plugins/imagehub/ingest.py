@@ -936,18 +936,26 @@ def delete_blobs(*storage_paths):
 
 # ── VIA annotations ───────────────────────────────────────────────────────────
 
-def _via_image(cur, dataset_id, filename, size, source_zip, directory):
-    """Find the image a VIA entry refers to, in one dataset. Prefers the json's
-    own folder.
+def _via_image(cur, dataset_id, filename, size, source_zip, directory, owner_id):
+    """Find the image a VIA entry refers to, in one dataset and among the images of
+    ``owner_id`` (admins too: the annotations will be theirs). Prefers the json's own
+    folder.
 
     Returns ``(image id or None, reason or None)``.
     """
     cur.execute(
         "SELECT id, source_member, size_bytes FROM _fd.imagehub_images "
-        "WHERE dataset = %s AND original_name = %s AND source_zip = %s",
-        (dataset_id, filename, source_zip),
+        "WHERE dataset = %s AND original_name = %s AND source_zip = %s AND owner_id = %s",
+        (dataset_id, filename, source_zip, owner_id),
     )
     rows = cur.fetchall()
+    if not rows:
+        cur.execute(
+            "SELECT 1 FROM _fd.imagehub_images WHERE dataset = %s AND original_name = %s "
+            "AND source_zip = %s LIMIT 1", (dataset_id, filename, source_zip),
+        )
+        if cur.fetchone():
+            return None, "image_of_another_user"
     same_folder = [r for r in rows if r[1].rsplit("/", 1)[0] == directory]
     if len(same_folder) == 1:
         rows = same_folder
@@ -971,6 +979,8 @@ def import_via(cur, source_zip, member, owner_id, only=None, disk_root=None, dat
 
     The label comes from the file name suffix. ``only`` limits the import to one image file name. Returns report rows
     ``(file name, status)``. Re-running changes nothing unless the regions differ.
+    Entries are linked only to ``owner_id``'s own images. A dry run is the caller's
+    rollback.
     """
     ds = _dataset(dataset)
     nested_annotators = ds.annotations.get("nested_annotators") or {}
@@ -989,7 +999,8 @@ def import_via(cur, source_zip, member, owner_id, only=None, disk_root=None, dat
     for entry in parse_via(data):
         if only and entry["filename"] != only:
             continue
-        image_id, reason = _via_image(cur, ds.id, entry["filename"], entry["size"], source_zip, directory)
+        image_id, reason = _via_image(cur, ds.id, entry["filename"], entry["size"], source_zip,
+                                      directory, owner_id)
         if not image_id:
             report.append((entry["filename"], reason))
             continue

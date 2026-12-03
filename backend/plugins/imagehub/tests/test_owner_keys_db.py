@@ -210,3 +210,46 @@ def test_the_migration_turns_the_old_keys_into_the_new_and_can_run_again(two):
         db.rollback()
     assert NEW_KEYS <= names and not OLD_KEYS & names
     assert kept == ("x/old.tif",)
+
+
+# ── import-via: the user's own images, dry run by default ────────────────────
+
+def _annotations(two, who):
+    """(image owner, file name) of each annotation of one user."""
+    return sorted(two["rows"](
+        "SELECT i.owner_id::text, i.original_name FROM _fd.imagehub_annotations a "
+        "JOIN _fd.imagehub_images i ON i.id = a.image_id WHERE a.owner_id = %s",
+        two["users"][who]["id"]))
+
+
+def test_import_via_writes_nothing_without_apply(two):
+    two["load"]("a", two["books"]["a"])
+    annotated = two["files"]["annotated"]
+    output = two["run"]("a", "import-via", "--member", two["files"]["via_aa"])
+    assert f"would insert | {annotated}" in output
+    assert "no_image_with_this_name | VID99999" in output
+    assert "DRY RUN: nothing written." in output
+    assert _annotations(two, "a") == []
+
+    output = two["run"]("a", "import-via", "--member", two["files"]["via_aa"], "--apply")
+    assert f"inserted | {annotated}" in output and "DRY RUN" not in output
+    assert _annotations(two, "a") == [(two["users"]["a"]["id"], annotated)]
+    output = two["run"]("a", "import-via", "--member", two["files"]["via_aa"])
+    assert f"unchanged | {annotated}" in output
+
+
+@pytest.mark.parametrize("who", ["b", "admin"])
+def test_import_via_does_not_annotate_another_users_image(two, who):
+    two["load"]("a", two["books"]["a"])
+    output = two["run"](who, "import-via", "--member", two["files"]["via_aa"], "--apply")
+    assert f"image_of_another_user | {two['files']['annotated']}" in output
+    assert _annotations(two, who) == [] and _annotations(two, "a") == []
+
+
+def test_two_users_annotate_their_own_image_of_the_same_name(two):
+    two["load"]("a", two["books"]["a"])
+    two["load"]("b", two["books"]["b"])
+    for who in ("a", "b"):
+        two["run"](who, "import-via", "--member", two["files"]["via_aa"], "--apply")
+    for who in ("a", "b"):
+        assert _annotations(two, who) == [(two["users"][who]["id"], two["files"]["annotated"])]

@@ -153,11 +153,20 @@ To compare image folders with experiment names: `$SP propose-aliases`.
 The annotator comes from the file name, by `annotations.annotator_pattern`.
 
 ```bash
-$SP import-via --as you@example.org --member "Annotation/<folder>/set_AA.json" --upload-json
+$SP import-via --as you@example.org --member "Annotation/<folder>/set_AA.json"
+$SP import-via --as you@example.org --member "Annotation/<folder>/set_AA.json" --apply --upload-json
 ```
 
-`--upload-json` also puts the original file in the bucket. Inside a nested zip, write
-the path as `<zip>!/<member>`. Entries that cannot be linked are listed, not fatal.
+Without `--apply` nothing is written: it lists each entry as `would insert`, `would
+update`, `unchanged` or the reason it cannot be linked, with counts. (Before this
+version `import-via` wrote straight away; a script that calls it now needs `--apply`.)
+`--upload-json` also puts the original file in the bucket, with `--apply` only. Inside a
+nested zip, write the path as `<zip>!/<member>`. Entries that cannot be linked are
+listed, not fatal.
+
+Entries are linked only to the `--as` user's own images, for an admin too, because the
+annotations will be theirs. An entry whose image belongs to someone else is listed as
+`image_of_another_user`.
 
 ### 4. Upload a selection
 
