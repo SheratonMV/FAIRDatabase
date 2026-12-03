@@ -105,7 +105,7 @@ def _import_via(stack, member=VIA_MEMBER):
         app.preprocess_request()
         with g.db.cursor() as cur:
             report = ingest.import_via(cur, ZIP_NAME, member, stack["user_id"])
-            path = ingest.upload_via_json(cur, ZIP_NAME, member)
+            path = ingest.upload_via_json(cur, ZIP_NAME, member, stack["user_id"])
         g.db.commit()
     return report, path
 

@@ -375,8 +375,7 @@ def propose_aliases(wells, folders, dataset=None):
     return results, sorted(set(experiments) - used)
 
 
-def actor_id(cur, email):
-    """User id for a CLI ``--as`` email; must be an admin or curator."""
+def _actor(cur, email):
     cur.execute(
         "SELECT u.id, r.role FROM auth.users u "
         "LEFT JOIN _fd.user_roles r ON r.user_id = u.id WHERE u.email = %s",
@@ -387,14 +386,27 @@ def actor_id(cur, email):
         raise ValueError(f"no user with email {email}")
     if row[1] not in ("admin", "curator"):
         raise ValueError(f"{email} has role {row[1]}, needs admin or curator")
-    return str(row[0])
+    return str(row[0]), row[1]
+
+
+def actor_id(cur, email):
+    """User id for a CLI ``--as`` email; must be an admin or curator."""
+    return _actor(cur, email)[0]
+
+
+def actor_scope(cur, email):
+    """``(user id, owner scope)`` for a CLI ``--as`` email, as on the web pages: the
+    scope is None for an admin (every user's rows), else the user's own id."""
+    user_id, role = _actor(cur, email)
+    return user_id, (None if role == "admin" else user_id)
 
 
 def write_wells(cur, data, owner_id):
     """Upsert wells and legends, with one audit row. Caller commits.
 
-    Natural key is (dataset, source_workbook, source_sheet, source_row). An
-    unchanged row is left alone, so a re-run neither duplicates nor touches
+    Natural key is (dataset, owner, source_workbook, source_sheet, source_row): a
+    workbook of the same name loaded by another user gives that user rows of their
+    own. An unchanged row is left alone, so a re-run neither duplicates nor touches
     ``updated_at``.
     """
     dataset = data["dataset"]
@@ -416,7 +428,7 @@ def write_wells(cur, data, owner_id):
     returned = execute_values(
         cur,
         f"INSERT INTO _fd.imagehub_wells (owner_id, {', '.join(columns)}) VALUES %s "
-        "ON CONFLICT (dataset, source_workbook, source_sheet, source_row) DO UPDATE SET "
+        "ON CONFLICT (dataset, owner_id, source_workbook, source_sheet, source_row) DO UPDATE SET "
         f"{', '.join(f'{c} = EXCLUDED.{c}' for c in compared)}, updated_at = now() WHERE "
         f"({', '.join('_fd.imagehub_wells.' + c for c in compared)}) IS DISTINCT FROM "
         f"({', '.join('EXCLUDED.' + c for c in compared)}) "
@@ -432,7 +444,7 @@ def write_wells(cur, data, owner_id):
             "INSERT INTO _fd.imagehub_legends "
             "(owner_id, dataset, source_workbook, source_sheet, rows) "
             "VALUES (%s, %s, %s, %s, %s::jsonb) "
-            "ON CONFLICT (dataset, source_workbook, source_sheet) DO UPDATE "
+            "ON CONFLICT (dataset, owner_id, source_workbook, source_sheet) DO UPDATE "
             "SET rows = EXCLUDED.rows, updated_at = now() "
             "WHERE _fd.imagehub_legends.rows IS DISTINCT FROM EXCLUDED.rows",
             (owner_id, dataset, legend["source_workbook"], legend["source_sheet"],
@@ -570,17 +582,20 @@ def walk_images(disk_root=None, dataset=None):
     return {"images": images, "unparsed": unparsed, "nested": nested, "missing_zips": missing}
 
 
-def load_match_index(cur, dataset=None):
+def load_match_index(cur, dataset=None, owner_id=None):
     """Sample rows as lookups by their match keys: within their group (experiment)
     and, for images without a known group, over the whole dataset. Also returns
-    the group of each row. Only the dataset's own rows are read."""
+    the group of each row. Only the dataset's own rows are read, and with
+    ``owner_id`` only that user's: an image is linked to its owner's sample rows."""
     ds = _dataset(dataset)
     rules = _match_rules(ds)
     infer = rules.get("infer_single") or {}
     infer_sample = next(
         (k["sample"] for k in rules.get("keys") or () if k["image"] == infer.get("field")), None,
     )
-    cur.execute("SELECT id, fields FROM _fd.imagehub_wells WHERE dataset = %s", (ds.id,))
+    mine, mine_params = ("AND owner_id = %s", (owner_id,)) if owner_id else ("", ())
+    cur.execute(f"SELECT id, fields FROM _fd.imagehub_wells WHERE dataset = %s {mine}",
+                (ds.id, *mine_params))
     by_group = collections.defaultdict(set)
     by_keys = collections.defaultdict(set)
     group_of = {}
@@ -680,7 +695,7 @@ def _sql_names(names):
 def write_images(cur, images, owner_id, keep=()):
     """Upsert catalog rows, with one audit row. Caller commits.
 
-    Natural key is (dataset, source_zip, source_member). ``storage_path`` and
+    Natural key is (dataset, owner, source_zip, source_member). ``storage_path`` and
     ``preview_path`` are not in the update, so a re-run keeps uploads.
 
     ``keep``: the dataset's extra field names. Their values in ``fields`` are not
@@ -713,7 +728,7 @@ def write_images(cur, images, owner_id, keep=()):
     returned = execute_values(
         cur,
         f"INSERT INTO _fd.imagehub_images (owner_id, {', '.join(columns)}) "
-        "VALUES %s ON CONFLICT (dataset, source_zip, source_member) DO UPDATE SET "
+        "VALUES %s ON CONFLICT (dataset, owner_id, source_zip, source_member) DO UPDATE SET "
         f"{', '.join(f'{c} = {assign[c]}' for c in compared)}, updated_at = now() WHERE "
         f"({', '.join(current[c] for c in compared)}) IS DISTINCT FROM "
         f"({', '.join('EXCLUDED.' + c for c in compared)}) "
@@ -733,8 +748,9 @@ def write_images(cur, images, owner_id, keep=()):
     return status, counts
 
 
-def write_catalog_reports(report_dir, walked, images, status, cur, dataset=None):
-    """Per-image report, unmatched summary, wells without images, other files."""
+def write_catalog_reports(report_dir, walked, images, status, cur, dataset=None, owner_id=None):
+    """Per-image report, unmatched summary, wells without images, other files.
+    With ``owner_id`` the wells are only that user's, as in ``load_match_index``."""
     ds = _dataset(dataset)
     os.makedirs(report_dir, exist_ok=True)
     paths = {}
@@ -761,10 +777,11 @@ def write_catalog_reports(report_dir, walked, images, status, cur, dataset=None)
 
     linked = {i["well_id"] for i in images if i["well_id"]}
     candidates = set().union(*(i["candidates"] for i in images)) if images else set()
+    mine, mine_params = ("AND owner_id = %s ", (owner_id,)) if owner_id else ("", ())
     cur.execute(
         "SELECT id, source_workbook, source_sheet, source_row, fields "
-        "FROM _fd.imagehub_wells WHERE dataset = %s ORDER BY 2, 3, 4",
-        (ds.id,),
+        f"FROM _fd.imagehub_wells WHERE dataset = %s {mine}ORDER BY 2, 3, 4",
+        (ds.id, *mine_params),
     )
 
     def shown(fields, key):
@@ -880,21 +897,24 @@ def select_images(cur, *, image_ids=None, name=None, experiment=None, fields=Non
     ]
 
 
-def upload_via_json(cur, source_zip, member, disk_root=None, dataset=None):
-    """Put the original VIA file in the bucket, unchanged. Caller commits.
+def upload_via_json(cur, source_zip, member, owner_id, disk_root=None, dataset=None):
+    """Put the original VIA file in the bucket, unchanged, as ``owner_id``'s copy.
+    Caller commits.
 
-    Every annotation from this file then points to it. Returns the storage path.
+    Every annotation of ``owner_id`` from this file then points to it. The owner is
+    in the key, so two users who import a file of the same name each keep their own
+    copy. Returns the storage path.
     """
     ds = _dataset(dataset)
     content = read_member(source_zip, member, disk_root)
     source_file = f"{source_zip}{NESTED_SEPARATOR}{member}"
     digest = hashlib.sha1(source_file.encode("utf-8")).hexdigest()[:12]
-    key = storage_key(ds.id, "via", digest, member.rsplit("/", 1)[-1])
+    key = storage_key(ds.id, "via", f"{owner_id}_{digest}", member.rsplit("/", 1)[-1])
     storage_path = upload_stream(BUCKET, key, content, "application/json", upsert=True)
     cur.execute(
         "UPDATE _fd.imagehub_annotations SET source_storage_path = %s, updated_at = now() "
-        "WHERE source_file = %s AND source_storage_path IS DISTINCT FROM %s",
-        (storage_path, source_file, storage_path),
+        "WHERE source_file = %s AND owner_id = %s AND source_storage_path IS DISTINCT FROM %s",
+        (storage_path, source_file, owner_id, storage_path),
     )
     return storage_path
 
@@ -919,18 +939,26 @@ def delete_blobs(*storage_paths):
 
 # ── VIA annotations ───────────────────────────────────────────────────────────
 
-def _via_image(cur, dataset_id, filename, size, source_zip, directory):
-    """Find the image a VIA entry refers to, in one dataset. Prefers the json's
-    own folder.
+def _via_image(cur, dataset_id, filename, size, source_zip, directory, owner_id):
+    """Find the image a VIA entry refers to, in one dataset and among the images of
+    ``owner_id`` (admins too: the annotations will be theirs). Prefers the json's own
+    folder.
 
     Returns ``(image id or None, reason or None)``.
     """
     cur.execute(
         "SELECT id, source_member, size_bytes FROM _fd.imagehub_images "
-        "WHERE dataset = %s AND original_name = %s AND source_zip = %s",
-        (dataset_id, filename, source_zip),
+        "WHERE dataset = %s AND original_name = %s AND source_zip = %s AND owner_id = %s",
+        (dataset_id, filename, source_zip, owner_id),
     )
     rows = cur.fetchall()
+    if not rows:
+        cur.execute(
+            "SELECT 1 FROM _fd.imagehub_images WHERE dataset = %s AND original_name = %s "
+            "AND source_zip = %s LIMIT 1", (dataset_id, filename, source_zip),
+        )
+        if cur.fetchone():
+            return None, "image_of_another_user"
     same_folder = [r for r in rows if r[1].rsplit("/", 1)[0] == directory]
     if len(same_folder) == 1:
         rows = same_folder
@@ -954,6 +982,8 @@ def import_via(cur, source_zip, member, owner_id, only=None, disk_root=None, dat
 
     The label comes from the file name suffix. ``only`` limits the import to one image file name. Returns report rows
     ``(file name, status)``. Re-running changes nothing unless the regions differ.
+    Entries are linked only to ``owner_id``'s own images. A dry run is the caller's
+    rollback.
     """
     ds = _dataset(dataset)
     nested_annotators = ds.annotations.get("nested_annotators") or {}
@@ -972,7 +1002,8 @@ def import_via(cur, source_zip, member, owner_id, only=None, disk_root=None, dat
     for entry in parse_via(data):
         if only and entry["filename"] != only:
             continue
-        image_id, reason = _via_image(cur, ds.id, entry["filename"], entry["size"], source_zip, directory)
+        image_id, reason = _via_image(cur, ds.id, entry["filename"], entry["size"], source_zip,
+                                      directory, owner_id)
         if not image_id:
             report.append((entry["filename"], reason))
             continue
