@@ -213,8 +213,8 @@ def test_via_upload_view_export_and_delete(world):
     assert labels == {"AA": 2, "unknown": 1, "BB": 1}
     # Both nested annotators on one image, though the BB zip has its own copy.
     assert _one(world, "SELECT count(DISTINCT image_id) FROM _fd.imagehub_annotations a JOIN _fd.imagehub_images i ON i.id = a.image_id WHERE a.owner_id = %s AND i.original_name = %s", world["user_id"], files["nested_image"])[0][0] == 1
-    # The original files are in the bucket, unchanged.
-    stored = _one(world, "SELECT count(*) FROM storage.objects WHERE bucket_id = %s AND name LIKE %s AND name LIKE %s", ingest.BUCKET, "spheroid_example/via/%", "%set_AA.json")
+    # The original files are in the bucket, unchanged: one copy of this user's.
+    stored = _one(world, "SELECT count(*) FROM storage.objects WHERE bucket_id = %s AND name LIKE %s AND name LIKE %s", ingest.BUCKET, f"spheroid_example/via/{world['user_id']}_%", "%set_AA.json")
     assert stored[0][0] == 1
 
     # Selection only, skips on a re-run, TIFF gets a preview.

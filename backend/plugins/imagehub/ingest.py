@@ -897,21 +897,24 @@ def select_images(cur, *, image_ids=None, name=None, experiment=None, fields=Non
     ]
 
 
-def upload_via_json(cur, source_zip, member, disk_root=None, dataset=None):
-    """Put the original VIA file in the bucket, unchanged. Caller commits.
+def upload_via_json(cur, source_zip, member, owner_id, disk_root=None, dataset=None):
+    """Put the original VIA file in the bucket, unchanged, as ``owner_id``'s copy.
+    Caller commits.
 
-    Every annotation from this file then points to it. Returns the storage path.
+    Every annotation of ``owner_id`` from this file then points to it. The owner is
+    in the key, so two users who import a file of the same name each keep their own
+    copy. Returns the storage path.
     """
     ds = _dataset(dataset)
     content = read_member(source_zip, member, disk_root)
     source_file = f"{source_zip}{NESTED_SEPARATOR}{member}"
     digest = hashlib.sha1(source_file.encode("utf-8")).hexdigest()[:12]
-    key = storage_key(ds.id, "via", digest, member.rsplit("/", 1)[-1])
+    key = storage_key(ds.id, "via", f"{owner_id}_{digest}", member.rsplit("/", 1)[-1])
     storage_path = upload_stream(BUCKET, key, content, "application/json", upsert=True)
     cur.execute(
         "UPDATE _fd.imagehub_annotations SET source_storage_path = %s, updated_at = now() "
-        "WHERE source_file = %s AND source_storage_path IS DISTINCT FROM %s",
-        (storage_path, source_file, storage_path),
+        "WHERE source_file = %s AND owner_id = %s AND source_storage_path IS DISTINCT FROM %s",
+        (storage_path, source_file, owner_id, storage_path),
     )
     return storage_path
 

@@ -8,12 +8,17 @@ import uuid
 import zipfile
 
 import pytest
+import requests
 from openpyxl import load_workbook
 
 from app import get_db
 from config import supabase_extension
+from kernel.env import get as env_get
+from kernel.storage import signed_url
 from plugins.imagehub import cli, config, export, ingest, routes as routes_module
+from plugins.imagehub.helpers import browser_url
 from plugins.imagehub.tests import synthetic
+from plugins.imagehub.tests.synthetic import _ellipse, _via
 
 MIGRATION = os.path.join(os.path.dirname(__file__), "..", "sql", "004_owner_keys.sql")
 NEW_KEYS = {"imagehub_wells_owner_source_key", "imagehub_images_owner_source_key",
@@ -88,7 +93,7 @@ def two(app, tmp_path, monkeypatch):
         return found
 
     yield {"app": app, "ds": ds, "names": n, "files": files, "users": users, "run": run,
-           "load": load, "rows": rows, "books": {"a": book_a, "b": book_b}}
+           "load": load, "rows": rows, "books": {"a": book_a, "b": book_b}, "disk": disk}
 
     ids = [u["id"] for u in users.values()]
     with app.app_context():
@@ -253,3 +258,57 @@ def test_two_users_annotate_their_own_image_of_the_same_name(two):
         two["run"](who, "import-via", "--member", two["files"]["via_aa"], "--apply")
     for who in ("a", "b"):
         assert _annotations(two, who) == [(two["users"][who]["id"], two["files"]["annotated"])]
+
+
+def _replace_member(zip_path, member, content):
+    """Rewrite a zip with one member's content replaced, as on another user's disk."""
+    with zipfile.ZipFile(zip_path) as zf:
+        members = [(info.filename, zf.read(info.filename)) for info in zf.infolist()]
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for name, data in members:
+            zf.writestr(name, content if name == member else data)
+
+
+def test_two_users_keep_their_own_copy_of_a_via_json_of_the_same_name(two):
+    """import-via --upload-json by A and then by B, with a json of the same name and
+    place but other content: each keeps their own stored json and rows."""
+    member, annotated = two["files"]["via_aa"], two["files"]["annotated"]
+    a, b = two["users"]["a"]["id"], two["users"]["b"]["id"]
+    two["load"]("a", two["books"]["a"])
+    two["load"]("b", two["books"]["b"])
+
+    def stored(who):
+        return two["rows"](
+            "SELECT source_storage_path, regions, updated_at FROM _fd.imagehub_annotations "
+            "WHERE owner_id = %s", two["users"][who]["id"])
+
+    def bucket_text(path):
+        with two["app"].test_request_context("/"):
+            signed = signed_url(path, 60)
+            response = requests.get(browser_url(signed, signed, env_get("SUPABASE_KEY")), timeout=60)
+        response.raise_for_status()
+        return response.content.decode("utf-8")
+
+    paths = set()
+    try:
+        two["run"]("a", "import-via", "--member", member, "--apply", "--upload-json")
+        (path_a, regions_a, updated_a), = stored("a")
+        paths.add(path_a)
+        json_a = bucket_text(path_a)
+
+        size = len(synthetic.jpeg())
+        json_b = _via([(annotated, size, [_ellipse(30, 30)])])
+        _replace_member(two["disk"] / "Annotation.zip", member, json_b)
+        two["run"]("b", "import-via", "--member", member, "--apply", "--upload-json")
+        (path_b, regions_b, _), = stored("b")
+        paths.add(path_b)
+
+        assert path_a != path_b and a in path_a and b in path_b
+        # A's rows and A's stored json are as they were.
+        assert stored("a") == [(path_a, regions_a, updated_a)]
+        assert bucket_text(path_a) == json_a
+        assert bucket_text(path_b) == json_b
+        assert regions_a != regions_b
+    finally:
+        with two["app"].app_context():
+            assert ingest.delete_blobs(*paths)

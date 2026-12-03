@@ -376,7 +376,7 @@ def register(routes):
                     raise click.ClickException(str(exc))
                 report = import_via(cur, source_zip, member, owner, only=only, dataset=ds)
                 if upload_json and apply:
-                    path = upload_via_json(cur, source_zip, member, dataset=ds)
+                    path = upload_via_json(cur, source_zip, member, owner, dataset=ds)
                     record("imagehub_annotations", actor=owner, action="upload_json",
                            after={"storage_path": path})
                     click.echo(f"json in bucket: {path}")
