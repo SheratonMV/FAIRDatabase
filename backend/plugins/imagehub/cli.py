@@ -193,7 +193,9 @@ def register(routes):
 
     @routes.cli.command("catalog")
     @dataset_option
-    @click.option("--as", "email", help="Admin or curator email; needed with --apply.")
+    @click.option("--as", "email",
+                  help="Admin or curator email: whose images, linked to their own sample rows; "
+                       "needed with --apply.")
     @click.option("--apply", is_flag=True,
                   help="Write to the database. Without it nothing is written.")
     def catalog(dataset_id, email, apply):
@@ -207,7 +209,14 @@ def register(routes):
         with current_app.test_request_context("/"):
             current_app.preprocess_request()
             with g.db.cursor() as cur:
-                index = load_match_index(cur, dataset=ds)
+                try:
+                    owner = actor_id(cur, email) if email else None
+                except ValueError as exc:
+                    raise click.ClickException(str(exc))
+                if not owner:
+                    click.echo("note: without --as the images are matched against every "
+                               "user's sample rows; --apply matches only the --as user's.")
+                index = load_match_index(cur, dataset=ds, owner_id=owner)
                 images = [match_image(i, index, dataset=ds) for i in walked["images"]]
                 _print_catalog(images)
                 click.echo(
@@ -217,9 +226,9 @@ def register(routes):
                 )
                 status, counts = {}, {}
                 if apply:
-                    status, counts = write_images(cur, images, actor_id(cur, email),
-                                                  keep=ds.extra_fields)
-                paths, without = write_catalog_reports(REPORT_DIR, walked, images, status, cur, dataset=ds)
+                    status, counts = write_images(cur, images, owner, keep=ds.extra_fields)
+                paths, without = write_catalog_reports(REPORT_DIR, walked, images, status, cur,
+                                                       dataset=ds, owner_id=owner)
             g.db.commit()
         click.echo(f"sample rows without images={len(without)} " + repr(dict(
             collections.Counter(w[-1] for w in without)

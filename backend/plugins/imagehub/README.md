@@ -117,6 +117,10 @@ All run inside the container. In the examples, `$SP` stands for
 email. Every step can be repeated: a re-run adds no duplicates. Every command takes
 `--dataset <id>`, and otherwise works on the active dataset.
 
+What a command writes belongs to the `--as` user. Two users who load a workbook or zip
+of the same name each get rows of their own, and neither user's re-run changes the
+other's rows.
+
 ### 1. Import sample rows
 
 Reads the workbooks (xlsx, csv, a folder or a zip) into `imagehub_wells`: `--source`,
@@ -134,7 +138,8 @@ next to the derived one.
 ### 2. Catalog the images
 
 Lists the zips, without extracting, and links images to sample rows. Same `--apply`
-rule.
+rule. Images are linked only to the `--as` user's own sample rows; a dry run without
+`--as` matches against every user's rows, and says so.
 
 ```bash
 $SP catalog

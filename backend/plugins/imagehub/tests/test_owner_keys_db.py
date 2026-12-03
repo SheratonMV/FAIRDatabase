@@ -1,0 +1,212 @@
+"""Two users load files of the same name (issue #29). Each gets sample rows, legends
+and images of their own; neither changes the other's. Synthetic data only: one disk,
+and the same workbook name for both users, B's with other values. Every row is
+removed by owner afterwards."""
+import io
+import os
+import uuid
+import zipfile
+
+import pytest
+from openpyxl import load_workbook
+
+from app import get_db
+from config import supabase_extension
+from plugins.imagehub import cli, config, export, ingest, routes as routes_module
+from plugins.imagehub.tests import synthetic
+
+MIGRATION = os.path.join(os.path.dirname(__file__), "..", "sql", "004_owner_keys.sql")
+NEW_KEYS = {"imagehub_wells_owner_source_key", "imagehub_images_owner_source_key",
+            "imagehub_legends_owner_source_key"}
+OLD_KEYS = {"imagehub_wells_dataset_source_key", "imagehub_images_dataset_source_key",
+            "imagehub_legends_dataset_source_key"}
+
+
+def _user(app, role, token):
+    with app.app_context():
+        email = f"imagehub-keys-{uuid.uuid4().hex[:10]}@test.com"
+        user_id = str(supabase_extension.client.auth.admin.create_user({
+            "email": email, "password": uuid.uuid4().hex, "email_confirm": True,
+        }).user.id)
+        db = get_db()
+        with db.cursor() as cur:
+            cur.execute("INSERT INTO _fd.user_roles (user_id, role) VALUES (%s, %s) "
+                        "ON CONFLICT (user_id) DO UPDATE SET role = EXCLUDED.role", (user_id, role))
+        db.commit()
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["user"] = user_id
+        session["email"] = email
+    return {"id": user_id, "email": email, "client": client}
+
+
+@pytest.fixture
+def two(app, tmp_path, monkeypatch):
+    token = uuid.uuid4().hex[:10]
+    n = synthetic.names(token)
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    files = synthetic.make_disk(str(disk), token)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    book_a = synthetic.make_workbook(tmp_path / "a" / n["workbook"], token)
+    book_b = synthetic.make_workbook(tmp_path / "b" / n["workbook"], token)
+    # B's workbook of the same name: another tissue in row 2 and another legend text.
+    book = load_workbook(book_b)
+    book["EXP-A"]["F2"] = "BM"
+    book["Legend"]["B3"] = "Share of live cells, B's wording"
+    book.save(book_b)
+
+    for module in (ingest, routes_module, cli):
+        monkeypatch.setattr(module, "DISK_ROOT", str(disk))
+    monkeypatch.setattr(cli, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(export, "EXPORT_DIR", str(tmp_path / "exports"))
+    ds = synthetic.dataset(token)
+    monkeypatch.setattr(config, "datasets", lambda: {ds.id: ds})
+    monkeypatch.setenv("IMAGEHUB_DATASET", ds.id)
+
+    users = {name: _user(app, role, token)
+             for name, role in (("a", "curator"), ("b", "curator"), ("admin", "admin"))}
+
+    def run(who, *args):
+        result = app.test_cli_runner().invoke(
+            args=["imagehub", *args, "--dataset", ds.id, "--as", users[who]["email"]])
+        assert result.exit_code == 0, f"{args}: {result.output}\n{result.exception!r}"
+        return result.output
+
+    def load(who, book):
+        run(who, "import-metadata", "--source", str(book), "--apply")
+        return run(who, "catalog", "--apply")
+
+    def rows(sql, *params):
+        with app.app_context():
+            db = get_db()
+            with db.cursor() as cur:
+                cur.execute(sql, params)
+                found = cur.fetchall()
+            db.rollback()
+        return found
+
+    yield {"app": app, "ds": ds, "names": n, "files": files, "users": users, "run": run,
+           "load": load, "rows": rows, "books": {"a": book_a, "b": book_b}}
+
+    ids = [u["id"] for u in users.values()]
+    with app.app_context():
+        db = get_db()
+        with db.cursor() as cur:
+            for table in ("exports", "annotations", "images", "wells", "legends"):
+                cur.execute(f"DELETE FROM _fd.imagehub_{table} WHERE owner_id = ANY(%s::uuid[])", (ids,))
+            cur.execute("DELETE FROM _fd.plugin_audit WHERE actor = ANY(%s::uuid[])", (ids,))
+            cur.execute("DELETE FROM _fd.user_roles WHERE user_id = ANY(%s::uuid[])", (ids,))
+        db.commit()
+        for user_id in ids:
+            supabase_extension.client.auth.admin.delete_user(user_id)
+
+
+def _wells(two, who):
+    return {(sheet, row): fields for sheet, row, fields in two["rows"](
+        "SELECT source_sheet, source_row, fields FROM _fd.imagehub_wells "
+        "WHERE dataset = %s AND owner_id = %s", two["ds"].id, two["users"][who]["id"])}
+
+
+def _images(two, who):
+    """{(zip, member): (well owner or None, fields)} of one user's images."""
+    return {(z, m): (owner, fields) for z, m, owner, fields in two["rows"](
+        "SELECT i.source_zip, i.source_member, w.owner_id::text, i.fields "
+        "FROM _fd.imagehub_images i LEFT JOIN _fd.imagehub_wells w ON w.id = i.well_id "
+        "WHERE i.dataset = %s AND i.owner_id = %s", two["ds"].id, two["users"][who]["id"])}
+
+
+def _legend(two, who):
+    return two["rows"]("SELECT rows FROM _fd.imagehub_legends WHERE dataset = %s AND owner_id = %s",
+                       two["ds"].id, two["users"][who]["id"])
+
+
+def test_a_second_user_with_the_same_files_gets_rows_of_their_own(two):
+    two["load"]("a", two["books"]["a"])
+    wells_a, images_a, legend_a = _wells(two, "a"), _images(two, "a"), _legend(two, "a")
+    assert wells_a and images_a and len(legend_a) == 1
+
+    two["load"]("b", two["books"]["b"])
+    # A's rows are as they were: same values, same links.
+    assert _wells(two, "a") == wells_a
+    assert _images(two, "a") == images_a
+    assert _legend(two, "a") == legend_a
+    # B has the same number of rows, with B's own values.
+    wells_b = _wells(two, "b")
+    assert set(wells_b) == set(wells_a)
+    assert wells_a[("EXP-A", 2)]["tissue"] == "PB" and wells_b[("EXP-A", 2)]["tissue"] == "BM"
+    assert set(_images(two, "b")) == set(images_a)
+    assert "B's wording" in str(_legend(two, "b")) and "B's wording" not in str(legend_a)
+
+
+def test_images_are_linked_to_their_owners_own_sample_rows(two):
+    two["load"]("a", two["books"]["a"])
+    two["load"]("b", two["books"]["b"])
+    for who in ("a", "b"):
+        owners = {owner for owner, _ in _images(two, who).values() if owner}
+        assert owners == {two["users"][who]["id"]}
+
+
+def test_a_rerun_by_the_first_user_changes_nothing(two):
+    two["load"]("a", two["books"]["a"])
+    two["load"]("b", two["books"]["b"])
+    again = two["load"]("a", two["books"]["a"])
+    assert "'inserted'" not in again and "'updated'" not in again
+
+
+def test_each_users_export_has_their_own_values_and_legend(two):
+    two["load"]("a", two["books"]["a"])
+    two["load"]("b", two["books"]["b"])
+    experiment = two["names"]["experiment_a"]
+    texts = {}
+    for who in ("a", "b"):
+        client = two["users"][who]["client"]
+        response = client.post("/imagehub/api/export",
+                               json={"filter": {"dataset": two["ds"].id, "experiment": experiment}})
+        assert response.status_code == 201, response.get_json()
+        download = client.get(response.get_json()["download_url"])
+        with zipfile.ZipFile(io.BytesIO(download.data)) as archive:
+            texts[who] = {name: archive.read(name).decode("utf-8", "replace")
+                          for name in ("metadata.csv", "README.txt")}
+    assert ",BM," not in texts["a"]["metadata.csv"] and ",BM," in texts["b"]["metadata.csv"]
+    assert "Percentage of live cells" in texts["a"]["README.txt"]
+    assert "B's wording" in texts["b"]["README.txt"] and "B's wording" not in texts["a"]["README.txt"]
+
+
+def test_the_catalog_dry_run_without_as_says_whose_rows_it_matched(two):
+    result = two["app"].test_cli_runner().invoke(
+        args=["imagehub", "catalog", "--dataset", two["ds"].id])
+    assert result.exit_code == 0, result.output
+    assert "matched against every user's sample rows" in result.output
+
+
+def test_the_migration_turns_the_old_keys_into_the_new_and_can_run_again(two):
+    """In one transaction that is rolled back: put the old keys back, add a row,
+    run the migration twice, check the keys and the row."""
+    with open(MIGRATION, encoding="utf-8") as fh:
+        sql = fh.read()
+    a = two["users"]["a"]["id"]
+    with two["app"].app_context():
+        db = get_db()
+        with db.cursor() as cur:
+            for table, columns in (("wells", "source_workbook, source_sheet, source_row"),
+                                   ("images", "source_zip, source_member"),
+                                   ("legends", "source_workbook, source_sheet")):
+                cur.execute(f"ALTER TABLE _fd.imagehub_{table} DROP CONSTRAINT imagehub_{table}_owner_source_key")
+                cur.execute(f"ALTER TABLE _fd.imagehub_{table} ADD CONSTRAINT "
+                            f"imagehub_{table}_dataset_source_key UNIQUE (dataset, {columns})")
+            cur.execute("INSERT INTO _fd.imagehub_images (owner_id, dataset, match_status, fields, "
+                        "source_zip, source_member, mime, original_name) VALUES "
+                        "(%s, %s, 'unmatched', '{}', 'm.zip', 'x/old.tif', 'image/tiff', 'old.tif') "
+                        "RETURNING id", (a, two["ds"].id))
+            image_id = cur.fetchone()[0]
+            cur.execute(sql)
+            cur.execute(sql)
+            cur.execute("SELECT conname FROM pg_constraint WHERE conname LIKE 'imagehub_%%source_key'")
+            names = {r[0] for r in cur.fetchall()}
+            cur.execute("SELECT source_member FROM _fd.imagehub_images WHERE id = %s", (image_id,))
+            kept = cur.fetchone()
+        db.rollback()
+    assert NEW_KEYS <= names and not OLD_KEYS & names
+    assert kept == ("x/old.tif",)

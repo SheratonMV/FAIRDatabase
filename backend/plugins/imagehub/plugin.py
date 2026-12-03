@@ -14,7 +14,10 @@ PLUGIN = Plugin(
     url_prefix="/imagehub",
     blueprint=routes,
 
-    sql_migrations=["sql/001_schema.sql", "sql/002_drop_query_role.sql", "sql/003_dataset.sql"],
+    sql_migrations=[
+        "sql/001_schema.sql", "sql/002_drop_query_role.sql", "sql/003_dataset.sql",
+        "sql/004_owner_keys.sql",
+    ],
 
     # Import names; pip names are in requirements.txt (Pillow imports as PIL,
     # PyYAML as yaml).
