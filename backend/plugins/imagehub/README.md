@@ -181,6 +181,8 @@ $SP export --as you@example.org --experiment "<name>" --treatment ibrutinib --fr
 
 Besides `--min-regions`, `--annotated` and `--in-bucket`, the options are the dataset's
 `ui.filters`, by query parameter (`from_day` is `--from-day`); `--list-filters` shows them.
+As on the page, a curator exports only their own images and sample rows, an admin
+everyone's.
 
 The **Export** button on the search page does the same for the current filters, up to
 500 images. Zips stay in `backend/uploads/imagehub-exports/` until deleted with

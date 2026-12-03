@@ -17,6 +17,7 @@ from .helpers import treatment_flags
 from .ingest import (
     DISK_ROOT,
     actor_id,
+    actor_scope,
     annotation_zip,
     derived_mappings,
     image_folders,
@@ -389,6 +390,9 @@ def register(routes):
     def export(ctx, dataset_id, email, max_images, list_filters, **builtin):
         """Build one export zip from a filter, same as the Export button.
 
+        As on the page, a curator exports only their own images and sample rows;
+        an admin exports everyone's.
+
         The dataset's ui.filters add their own options, by query parameter:
         a parameter from_day is --from-day. See them with --list-filters.
         """
@@ -405,10 +409,11 @@ def register(routes):
             current_app.preprocess_request()
             with g.db.cursor() as cur:
                 try:
+                    user_id, scope = actor_scope(cur, email)
                     result = build_export(
-                        cur, filters, actor_id(cur, email), max_images=max_images,
+                        cur, filters, user_id, max_images=max_images, only_owner=scope,
                     )
-                except ExportError as exc:
+                except (ExportError, ValueError) as exc:
                     raise click.ClickException(str(exc))
             g.db.commit()
         click.echo(

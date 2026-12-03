@@ -375,8 +375,7 @@ def propose_aliases(wells, folders, dataset=None):
     return results, sorted(set(experiments) - used)
 
 
-def actor_id(cur, email):
-    """User id for a CLI ``--as`` email; must be an admin or curator."""
+def _actor(cur, email):
     cur.execute(
         "SELECT u.id, r.role FROM auth.users u "
         "LEFT JOIN _fd.user_roles r ON r.user_id = u.id WHERE u.email = %s",
@@ -387,7 +386,19 @@ def actor_id(cur, email):
         raise ValueError(f"no user with email {email}")
     if row[1] not in ("admin", "curator"):
         raise ValueError(f"{email} has role {row[1]}, needs admin or curator")
-    return str(row[0])
+    return str(row[0]), row[1]
+
+
+def actor_id(cur, email):
+    """User id for a CLI ``--as`` email; must be an admin or curator."""
+    return _actor(cur, email)[0]
+
+
+def actor_scope(cur, email):
+    """``(user id, owner scope)`` for a CLI ``--as`` email, as on the web pages: the
+    scope is None for an admin (every user's rows), else the user's own id."""
+    user_id, role = _actor(cur, email)
+    return user_id, (None if role == "admin" else user_id)
 
 
 def write_wells(cur, data, owner_id):

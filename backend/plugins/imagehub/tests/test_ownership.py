@@ -191,6 +191,28 @@ def test_a_user_cannot_export_another_users_images(users):
     assert [m["id"] for m in response.get_json()["missing"]] == [users["b_image"]]
 
 
+def _email(client):
+    with client.session_transaction() as session:
+        return session["email"]
+
+
+def test_the_export_command_keeps_to_the_same_owner_rule(app, users):
+    """flask imagehub export, like the page: a curator gets only their own images."""
+    token = users["token"]
+
+    def export_as(who, owner):
+        return app.test_cli_runner().invoke(args=[
+            "imagehub", "export", "--dataset", DATASET, "--as", _email(users[who]),
+            "--experiment", f"own-{owner}-{token}"])
+
+    result = export_as("b", "a")
+    assert result.exit_code == 1 and "no images match this filter" in result.output
+    for who, owner in (("b", "b"), ("admin", "a")):
+        result = export_as(who, owner)
+        assert result.exit_code == 0, result.output
+        assert "1 missing" in result.output
+
+
 def test_an_admin_sees_uploads_and_exports_everything(users):
     admin, token = users["admin"], users["token"]
     assert _listed(admin, f"own-a-{token}") == [users["a_image"]]
