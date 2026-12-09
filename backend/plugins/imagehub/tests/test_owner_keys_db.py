@@ -2,6 +2,7 @@
 and images of their own; neither changes the other's. Synthetic data only: one disk,
 and the same workbook name for both users, B's with other values. Every row is
 removed by owner afterwards."""
+import contextlib
 import io
 import os
 import uuid
@@ -20,7 +21,12 @@ from plugins.imagehub.helpers import browser_url
 from plugins.imagehub.tests import synthetic
 from plugins.imagehub.tests.synthetic import _ellipse, _via
 
-MIGRATION = os.path.join(os.path.dirname(__file__), "..", "sql", "004_owner_keys.sql")
+SQL_DIR = os.path.join(os.path.dirname(__file__), "..", "sql")
+DATASET_MIGRATION = os.path.join(SQL_DIR, "003_dataset.sql")
+MIGRATION = os.path.join(SQL_DIR, "004_owner_keys.sql")
+KEY_COLUMNS = (("wells", "source_workbook, source_sheet, source_row"),
+               ("images", "source_zip, source_member"),
+               ("legends", "source_workbook, source_sheet"))
 NEW_KEYS = {"imagehub_wells_owner_source_key", "imagehub_images_owner_source_key",
             "imagehub_legends_owner_source_key"}
 OLD_KEYS = {"imagehub_wells_dataset_source_key", "imagehub_images_dataset_source_key",
@@ -186,35 +192,117 @@ def test_the_catalog_dry_run_without_as_says_whose_rows_it_matched(two):
     assert "matched against every user's sample rows" in result.output
 
 
-def test_the_migration_turns_the_old_keys_into_the_new_and_can_run_again(two):
-    """In one transaction that is rolled back: put the old keys back, add a row,
-    run the migration twice, check the keys and the row."""
-    with open(MIGRATION, encoding="utf-8") as fh:
-        sql = fh.read()
-    a = two["users"]["a"]["id"]
+# ── The migrations: 003 and 004 run on every boot ────────────────────────────
+#
+# The plugin loader runs every file in sql_migrations on every boot, so 003 and 004
+# must leave the same keys however often they run, in that order. Each test runs in
+# one transaction that is rolled back.
+
+@contextlib.contextmanager
+def _rolled_back(two):
     with two["app"].app_context():
         db = get_db()
-        with db.cursor() as cur:
-            for table, columns in (("wells", "source_workbook, source_sheet, source_row"),
-                                   ("images", "source_zip, source_member"),
-                                   ("legends", "source_workbook, source_sheet")):
-                cur.execute(f"ALTER TABLE _fd.imagehub_{table} DROP CONSTRAINT imagehub_{table}_owner_source_key")
-                cur.execute(f"ALTER TABLE _fd.imagehub_{table} ADD CONSTRAINT "
-                            f"imagehub_{table}_dataset_source_key UNIQUE (dataset, {columns})")
-            cur.execute("INSERT INTO _fd.imagehub_images (owner_id, dataset, match_status, fields, "
-                        "source_zip, source_member, mime, original_name) VALUES "
-                        "(%s, %s, 'unmatched', '{}', 'm.zip', 'x/old.tif', 'image/tiff', 'old.tif') "
-                        "RETURNING id", (a, two["ds"].id))
-            image_id = cur.fetchone()[0]
-            cur.execute(sql)
-            cur.execute(sql)
-            cur.execute("SELECT conname FROM pg_constraint WHERE conname LIKE 'imagehub_%%source_key'")
-            names = {r[0] for r in cur.fetchall()}
-            cur.execute("SELECT source_member FROM _fd.imagehub_images WHERE id = %s", (image_id,))
-            kept = cur.fetchone()
-        db.rollback()
-    assert NEW_KEYS <= names and not OLD_KEYS & names
+        try:
+            with db.cursor() as cur:
+                yield cur
+        finally:
+            db.rollback()
+
+
+def _run(cur, *paths):
+    for path in paths:
+        with open(path, encoding="utf-8") as fh:
+            cur.execute(fh.read())
+
+
+def _keys(cur):
+    """Which of the old and new source keys exist."""
+    cur.execute("SELECT conname FROM pg_constraint WHERE conname = ANY(%s)",
+                (sorted(NEW_KEYS | OLD_KEYS),))
+    return {r[0] for r in cur.fetchall()}
+
+
+def _add_old_keys(cur):
+    for table, columns in KEY_COLUMNS:
+        cur.execute(f"ALTER TABLE _fd.imagehub_{table} ADD CONSTRAINT "
+                    f"imagehub_{table}_dataset_source_key UNIQUE (dataset, {columns})")
+
+
+def _drop_new_keys(cur):
+    for table, _ in KEY_COLUMNS:
+        cur.execute(f"ALTER TABLE _fd.imagehub_{table} DROP CONSTRAINT imagehub_{table}_owner_source_key")
+
+
+def test_the_migration_turns_the_old_keys_into_the_new_and_can_run_again(two):
+    """Put main's keys back, add a row, run 004 twice, check the keys and the row."""
+    a = two["users"]["a"]["id"]
+    with _rolled_back(two) as cur:
+        _drop_new_keys(cur)
+        _add_old_keys(cur)
+        cur.execute("INSERT INTO _fd.imagehub_images (owner_id, dataset, match_status, fields, "
+                    "source_zip, source_member, mime, original_name) VALUES "
+                    "(%s, %s, 'unmatched', '{}', 'm.zip', 'x/old.tif', 'image/tiff', 'old.tif') "
+                    "RETURNING id", (a, two["ds"].id))
+        image_id = cur.fetchone()[0]
+        _run(cur, MIGRATION, MIGRATION)
+        keys = _keys(cur)
+        cur.execute("SELECT source_member FROM _fd.imagehub_images WHERE id = %s", (image_id,))
+        kept = cur.fetchone()
+    assert keys == NEW_KEYS
     assert kept == ("x/old.tif",)
+
+
+def test_two_boots_leave_only_the_owner_keys(two):
+    """From main's keys: 003 → 004 (first boot), then 003 → 004 again (second boot).
+    The second 003 must not add the old keys back next to the owner keys."""
+    with _rolled_back(two) as cur:
+        _drop_new_keys(cur)
+        _add_old_keys(cur)
+        _run(cur, DATASET_MIGRATION, MIGRATION)
+        first = _keys(cur)
+        _run(cur, DATASET_MIGRATION, MIGRATION)
+        second = _keys(cur)
+    assert first == NEW_KEYS
+    assert second == NEW_KEYS
+
+
+def test_a_database_with_both_keys_is_repaired(two):
+    """The state a second boot left before the fix: old and owner keys both present.
+    003 → 004 leaves only the owner keys."""
+    with _rolled_back(two) as cur:
+        _add_old_keys(cur)
+        before = _keys(cur)
+        _run(cur, DATASET_MIGRATION, MIGRATION)
+        after = _keys(cur)
+    assert before == NEW_KEYS | OLD_KEYS
+    assert after == NEW_KEYS
+
+
+def test_the_migrations_run_when_two_users_share_a_source_name(two):
+    """A and B each have a sample row, legend and image from a workbook and zip of the
+    same name, which only the owner keys allow. 003 → 004 runs without error, keeps
+    every row and leaves only the owner keys."""
+    ds = two["ds"].id
+    owners = [two["users"][who]["id"] for who in ("a", "b")]
+    with _rolled_back(two) as cur:
+        for owner in owners:
+            cur.execute("INSERT INTO _fd.imagehub_wells (owner_id, dataset, source_workbook, "
+                        "source_sheet, source_row) VALUES (%s, %s, 'shared.xlsx', 'EXP', 2)",
+                        (owner, ds))
+            cur.execute("INSERT INTO _fd.imagehub_legends (owner_id, dataset, source_workbook, "
+                        "source_sheet) VALUES (%s, %s, 'shared.xlsx', 'Legend')", (owner, ds))
+            cur.execute("INSERT INTO _fd.imagehub_images (owner_id, dataset, source_zip, "
+                        "source_member, original_name) VALUES "
+                        "(%s, %s, 'shared.zip', 'x/shared.tif', 'shared.tif')", (owner, ds))
+        _run(cur, DATASET_MIGRATION, MIGRATION)
+        keys = _keys(cur)
+        counts = {}
+        for table, _ in KEY_COLUMNS:
+            cur.execute(f"SELECT count(*) FROM _fd.imagehub_{table} "
+                        "WHERE dataset = %s AND owner_id = ANY(%s::uuid[])", (ds, owners))
+            counts[table] = cur.fetchone()[0]
+    assert keys == NEW_KEYS
+    assert counts == {"wells": 2, "images": 2, "legends": 2}
 
 
 # ── import-via: the user's own images, dry run by default ────────────────────

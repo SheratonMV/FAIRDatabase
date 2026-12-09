@@ -37,21 +37,33 @@ ALTER TABLE _fd.imagehub_images   ALTER COLUMN dataset SET NOT NULL;
 ALTER TABLE _fd.imagehub_legends  ALTER COLUMN dataset SET NOT NULL;
 
 -- Natural keys per dataset: two datasets may have a workbook or zip of the same name.
+--
+-- 004_owner_keys.sql later replaces each of these keys with one that has the owner
+-- in it (*_owner_source_key). The plugin loader runs every migration file on every
+-- boot, so a *_dataset_source_key is added only if neither it nor the owner key
+-- exists. Adding it back next to the owner key would bring back the clash between
+-- two users' files of the same name; and once two users do share a name, the ADD
+-- fails, which rolls back this whole file on every boot. 004 also drops any
+-- *_dataset_source_key on every boot, to repair a database where both keys are
+-- already present. Both guards are needed.
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'imagehub_wells_dataset_source_key') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN (
+            'imagehub_wells_dataset_source_key', 'imagehub_wells_owner_source_key')) THEN
         ALTER TABLE _fd.imagehub_wells
             DROP CONSTRAINT IF EXISTS imagehub_wells_source_workbook_source_sheet_source_row_key;
         ALTER TABLE _fd.imagehub_wells ADD CONSTRAINT imagehub_wells_dataset_source_key
             UNIQUE (dataset, source_workbook, source_sheet, source_row);
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'imagehub_images_dataset_source_key') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN (
+            'imagehub_images_dataset_source_key', 'imagehub_images_owner_source_key')) THEN
         ALTER TABLE _fd.imagehub_images
             DROP CONSTRAINT IF EXISTS imagehub_images_source_zip_source_member_key;
         ALTER TABLE _fd.imagehub_images ADD CONSTRAINT imagehub_images_dataset_source_key
             UNIQUE (dataset, source_zip, source_member);
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'imagehub_legends_dataset_source_key') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN (
+            'imagehub_legends_dataset_source_key', 'imagehub_legends_owner_source_key')) THEN
         ALTER TABLE _fd.imagehub_legends
             DROP CONSTRAINT IF EXISTS imagehub_legends_source_workbook_source_sheet_key;
         ALTER TABLE _fd.imagehub_legends ADD CONSTRAINT imagehub_legends_dataset_source_key
