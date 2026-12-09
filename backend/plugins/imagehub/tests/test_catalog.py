@@ -4,6 +4,7 @@ import json
 import zipfile
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from plugins.imagehub import config
@@ -185,18 +186,55 @@ def test_make_preview_refuses_other_pixel_formats_and_junk():
     assert make_preview(b"not an image") is None
 
 
-def test_the_stretch_maps_the_percentiles_to_black_and_white():
-    # Percentiles 0.5 and 99.5 to 0..1, clipped; here then 0..255.
-    from plugins.imagehub.display import for_display
-    rng = np.random.default_rng(0)
-    pixels = rng.integers(0, 65535, (50, 40)).astype(np.uint16)
-    shown, _ = for_display(Image.fromarray(pixels))
+def _float_stretch(pixels):
+    # The plain way, with float copies of the image: percentiles 0.5 and 99.5 to 0..1,
+    # clipped, then 0..255. for_display must give exactly this.
     low, high = np.percentile(pixels.astype(float), [0.5, 99.5])
-    expected = np.round(np.clip((pixels - low) / (high - low), 0, 1) * 255).astype(np.uint8)
-    assert np.array_equal(np.asarray(shown), expected)
+    if high == low:
+        return np.zeros(pixels.shape, dtype=np.uint8)
+    return np.round(np.clip((pixels - low) / (high - low), 0, 1) * 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("shape", [(50, 40), (1, 1), (7, 333), (333, 7)])
+@pytest.mark.parametrize("step", [1 << 18, 64])  # one strip; many, the last one short
+def test_the_stretch_maps_the_percentiles_to_black_and_white(monkeypatch, shape, step):
+    from plugins.imagehub import display
+    monkeypatch.setattr(display, "_STEP", step)
+    rng = np.random.default_rng(0)
+    pixels = rng.integers(0, 65535, shape).astype(np.uint16)
+    shown, _ = display.for_display(Image.fromarray(pixels))
+    assert np.array_equal(np.asarray(shown), _float_stretch(pixels))
+    # Big-endian 16-bit gives the same picture.
+    swapped = Image.frombytes("I;16B", shape[::-1], pixels.astype(">u2").tobytes())
+    assert np.array_equal(np.asarray(display.for_display(swapped)[0]), _float_stretch(pixels))
     # A flat image has nothing to stretch: black, not a division by zero.
-    flat, _ = for_display(Image.fromarray(np.full((4, 4), 7, dtype=np.uint16)))
+    flat, _ = display.for_display(Image.fromarray(np.full(shape, 7, dtype=np.uint16)))
     assert not np.asarray(flat).any()
+
+
+def test_a_large_16_bit_image_needs_little_memory():
+    # Pillow holds the decoded image (2 bytes per pixel). for_display adds only the
+    # 8-bit result (1 byte per pixel) and fixed-size work arrays: about 3 bytes per
+    # pixel in all. A float copy, as numpy does by default, was 32 bytes per pixel more
+    # (128 MB for this image).
+    import tracemalloc
+    from plugins.imagehub.display import for_display
+    size = 2048
+    out = io.BytesIO()
+    pixels = np.random.default_rng(0).integers(0, 4096, (size, size), dtype=np.uint16)
+    Image.fromarray(pixels).save(out, "TIFF")
+    del pixels
+    image = Image.open(io.BytesIO(out.getvalue()))
+    image.load()
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        shown, _ = for_display(image)
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    assert shown.size == (size, size)
+    assert peak < size * size + 6 * 1024 * 1024  # 1 byte per pixel, plus at most 6 MB
 
 
 class _Rows:

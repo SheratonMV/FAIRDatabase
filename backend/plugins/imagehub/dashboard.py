@@ -95,5 +95,7 @@ def build_dashboard(metadata_csv, thumbnails, annotations, wells_without_images,
             f"Thumbnails left out: with them, dashboard.html would pass "
             f"{MAX_BYTES // (1024 * 1024)} MB. Narrow the selection to include them."
         )
-        html = _render({**payload, "images": {}, "info": {**info, "thumbnails": note}})
+        # The note on stretched thumbnails goes with the thumbnails.
+        kept = {key: value for key, value in info.items() if key != "contrast"}
+        html = _render({**payload, "images": {}, "info": {**kept, "thumbnails": note}})
     return html, note

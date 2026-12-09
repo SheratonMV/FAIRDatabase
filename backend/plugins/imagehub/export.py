@@ -519,10 +519,6 @@ def build_export(cur, filters, owner_id, *, max_images, only_owner=None):
             metadata, groups, region_columns = _metadata_csv(images, statuses, paths, counts, dataset)
             archive.writestr("metadata.csv", metadata)
             stretched = sum(1 for t in thumbnails.values() if t.get("contrast"))
-            archive.writestr("README.txt", _readme(
-                filters, images, len(paths), missing, groups, region_columns,
-                _descriptions(cur, dataset, only_owner), dataset, stretched,
-            ))
             html, dashboard_note = build_dashboard(
                 metadata, thumbnails,
                 {paths[i]: value for i, value in shapes.items() if i in paths},
@@ -535,6 +531,12 @@ def build_export(cur, filters, owner_id, *, max_images, only_owner=None):
                 },
                 dashboard_layout(dataset),
             )
+            if dashboard_note:  # the thumbnails were left out, stretched ones too
+                stretched = 0
+            archive.writestr("README.txt", _readme(
+                filters, images, len(paths), missing, groups, region_columns,
+                _descriptions(cur, dataset, only_owner), dataset, stretched,
+            ))
             archive.writestr("dashboard.html", html)
             if missing:
                 archive.writestr("MISSING.txt", _missing_text(missing))

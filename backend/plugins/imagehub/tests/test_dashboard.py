@@ -132,3 +132,13 @@ def test_too_large_drops_thumbnails_and_says_so(monkeypatch):
     data = _embedded(html)
     assert "left out" in note and data["images"] == {} and data["info"]["thumbnails"] == note
     assert len(html.encode()) < 2 * 1024 * 1024
+
+
+def test_the_stretch_note_is_left_out_with_the_thumbnails(monkeypatch):
+    from plugins.imagehub.display import THUMBNAIL_NOTE
+    monkeypatch.setattr(dashboard, "MAX_BYTES", 2 * 1024 * 1024)
+    big = {"images/a.tif": {"src": "x" * (3 * 1024 * 1024), "w": 8, "h": 6,
+                            "contrast": "stretched"}}
+    html, note = build_dashboard(CSV, big, {}, [], {"contrast": THUMBNAIL_NOTE})
+    data = _embedded(html)
+    assert note and data["images"] == {} and "contrast" not in data["info"]
