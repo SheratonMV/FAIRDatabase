@@ -21,6 +21,7 @@ from kernel.env import get as env_get
 from kernel.storage import delete_object, upload_stream
 
 from . import config
+from .display import for_display
 from .helpers import (
     UNKNOWN_ANNOTATOR,
     annotator_label,
@@ -800,18 +801,19 @@ def read_member(source_zip, source_member, disk_root=None):
 
 
 def make_preview(content):
-    """Same-size JPEG of an 8-bit image, for browsers (they cannot show TIFF).
+    """Same-size JPEG for browsers (they cannot show TIFF), or None.
 
-    Returns None for other pixel formats: stretching them would need a contrast
-    choice that should not be made silently. Keeping the size means VIA regions
-    line up with the preview.
+    An 8-bit image is saved as it is. A 16-bit greyscale image gets the contrast
+    stretch of display.py. Other pixel formats and junk give None. Keeping the size
+    means VIA regions line up with the preview.
     """
     try:
         with Image.open(io.BytesIO(content)) as image:
-            if image.mode not in ("L", "RGB"):
+            shown, _ = for_display(image)
+            if shown is None:
                 return None
             out = io.BytesIO()
-            image.save(out, format="JPEG", quality=90)
+            shown.save(out, format="JPEG", quality=90)
     except (UnidentifiedImageError, OSError):
         return None
     return out.getvalue()

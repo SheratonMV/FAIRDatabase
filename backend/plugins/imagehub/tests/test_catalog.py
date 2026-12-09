@@ -3,6 +3,7 @@ import io
 import json
 import zipfile
 
+import numpy as np
 from PIL import Image
 
 from plugins.imagehub import config
@@ -155,18 +156,47 @@ def test_match_annotation_image_without_folder_takes_experiment_of_well():
     assert _match(None, "9", "A1")["match_reason"] == "not_in_metadata"
 
 
-def test_make_preview_tiff_keeps_size():
+def test_make_preview_keeps_an_8_bit_image_as_it_is():
     out = io.BytesIO()
-    Image.new("L", (16, 12), 200).save(out, "TIFF")
-    preview = Image.open(io.BytesIO(make_preview(out.getvalue())))
+    original = Image.new("L", (16, 12), 200)
+    original.save(out, "TIFF")
+    jpeg = make_preview(out.getvalue())
+    preview = Image.open(io.BytesIO(jpeg))
     assert preview.format == "JPEG" and preview.size == (16, 12)
+    # Exactly the JPEG of the image itself: no stretch.
+    same = io.BytesIO()
+    original.save(same, format="JPEG", quality=90)
+    assert jpeg == same.getvalue()
+
+
+def test_make_preview_stretches_a_16_bit_image():
+    out = io.BytesIO()
+    Image.fromarray(np.arange(4000, 4200, dtype=np.uint16).reshape(10, 20)).save(out, "TIFF")
+    preview = Image.open(io.BytesIO(make_preview(out.getvalue())))
+    assert preview.format == "JPEG" and preview.mode == "L" and preview.size == (20, 10)
+    pixels = np.asarray(preview)
+    assert pixels[0, 0] < 10 and pixels[-1, -1] > 245  # dim values now run black to white
 
 
 def test_make_preview_refuses_other_pixel_formats_and_junk():
     out = io.BytesIO()
-    Image.new("I;16", (4, 4)).save(out, "TIFF")
+    Image.new("F", (4, 4)).save(out, "TIFF")
     assert make_preview(out.getvalue()) is None
     assert make_preview(b"not an image") is None
+
+
+def test_the_stretch_maps_the_percentiles_to_black_and_white():
+    # Percentiles 0.5 and 99.5 to 0..1, clipped; here then 0..255.
+    from plugins.imagehub.display import for_display
+    rng = np.random.default_rng(0)
+    pixels = rng.integers(0, 65535, (50, 40)).astype(np.uint16)
+    shown, _ = for_display(Image.fromarray(pixels))
+    low, high = np.percentile(pixels.astype(float), [0.5, 99.5])
+    expected = np.round(np.clip((pixels - low) / (high - low), 0, 1) * 255).astype(np.uint8)
+    assert np.array_equal(np.asarray(shown), expected)
+    # A flat image has nothing to stretch: black, not a division by zero.
+    flat, _ = for_display(Image.fromarray(np.full((4, 4), 7, dtype=np.uint16)))
+    assert not np.asarray(flat).any()
 
 
 class _Rows:

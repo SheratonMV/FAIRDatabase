@@ -21,6 +21,7 @@ from kernel.storage import signed_url
 
 from . import config, ingest
 from .dashboard import MAX_BYTES, build_dashboard, make_thumbnail
+from .display import THUMBNAIL_NOTE
 from .helpers import (
     NO_DESCRIPTION,
     browser_url,
@@ -383,7 +384,8 @@ def _descriptions(cur, dataset, owner_id=None):
     return descriptions
 
 
-def _readme(filters, images, included, missing, groups, region_columns, descriptions, dataset):
+def _readme(filters, images, included, missing, groups, region_columns, descriptions, dataset,
+            stretched=0):
     ex = dataset.export
     words = {**DEFAULT_CONTENTS, **(ex.get("contents") or {})}
     lines = [
@@ -400,6 +402,9 @@ def _readme(filters, images, included, missing, groups, region_columns, descript
         f"  metadata.csv   one row per image, with the metadata of its {words['sample']}",
         "  dashboard.html charts and thumbnails. Opens by double-click, works offline",
     ]
+    if stretched:
+        lines.append(f"                 {stretched} of its thumbnails are of 16-bit images. "
+                     f"{THUMBNAIL_NOTE}")
     if missing:
         lines.append("  MISSING.txt    selected images that could not be read")
 
@@ -513,9 +518,10 @@ def build_export(cur, filters, owner_id, *, max_images, only_owner=None):
                 archive.writestr(path, json.dumps(entries, ensure_ascii=False, indent=1))
             metadata, groups, region_columns = _metadata_csv(images, statuses, paths, counts, dataset)
             archive.writestr("metadata.csv", metadata)
+            stretched = sum(1 for t in thumbnails.values() if t.get("contrast"))
             archive.writestr("README.txt", _readme(
                 filters, images, len(paths), missing, groups, region_columns,
-                _descriptions(cur, dataset, only_owner), dataset,
+                _descriptions(cur, dataset, only_owner), dataset, stretched,
             ))
             html, dashboard_note = build_dashboard(
                 metadata, thumbnails,
@@ -525,6 +531,7 @@ def build_export(cur, filters, owner_id, *, max_images, only_owner=None):
                     "created": f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC",
                     "filter": json.dumps(filters, ensure_ascii=False, sort_keys=True),
                     "name": dataset.export.get("name", dataset.title),
+                    **({"contrast": THUMBNAIL_NOTE} if stretched else {}),
                 },
                 dashboard_layout(dataset),
             )

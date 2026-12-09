@@ -12,6 +12,7 @@ import os
 
 from PIL import Image, UnidentifiedImageError
 
+from .display import for_display
 from .helpers import region_to_svg
 
 _ASSETS = os.path.join(os.path.dirname(__file__), "dashboard_assets")
@@ -21,23 +22,26 @@ _THUMBNAIL_QUALITY = 70
 
 
 def make_thumbnail(content):
-    """``{"src", "w", "h"}`` with the original size in w and h, or None.
+    """``{"src", "w", "h", "contrast"}`` with the original size in w and h, or None.
 
-    w and h are what annotation coordinates refer to. Only 8-bit images: other
-    pixel formats would need a contrast choice that should not be made silently.
+    w and h are what annotation coordinates refer to. 8-bit images are shown as they
+    are; a 16-bit greyscale image gets the contrast stretch of display.py, computed
+    on the whole image, and ``contrast`` says which (None for 8-bit). Other pixel
+    formats are left out.
     """
     try:
         with Image.open(io.BytesIO(content)) as image:
-            if image.mode not in ("L", "RGB"):
-                return None
             width, height = image.size
-            image.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE))
+            shown, contrast = for_display(image)
+            if shown is None:
+                return None
+            shown.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE))
             out = io.BytesIO()
-            image.save(out, format="JPEG", quality=_THUMBNAIL_QUALITY)
+            shown.save(out, format="JPEG", quality=_THUMBNAIL_QUALITY)
     except (UnidentifiedImageError, OSError):
         return None
     data = base64.b64encode(out.getvalue()).decode("ascii")
-    return {"src": f"data:image/jpeg;base64,{data}", "w": width, "h": height}
+    return {"src": f"data:image/jpeg;base64,{data}", "w": width, "h": height, "contrast": contrast}
 
 
 def _annotation_shapes(annotations):

@@ -371,3 +371,12 @@ def test_exclude_refuses_what_would_still_show_the_column():
     config.Dataset(raw, "exclude.yaml")
     raw["dashboard"]["group"] = "tissue"
     _refused(raw, "dashboard.group: column 'tissue' is in export.exclude")
+
+
+def test_the_readme_states_the_stretch_of_16_bit_thumbnails():
+    images = [_image()]
+    plain = _readme({}, images, 1, [], {}, [], {}, EXAMPLE)
+    assert "16-bit" not in plain
+    stretched = _readme({}, images, 1, [], {}, [], {}, EXAMPLE, stretched=3)
+    assert ("3 of its thumbnails are of 16-bit images. Thumbnails of 16-bit images are shown "
+            "with a contrast stretch per image: the 0.5th to 99.5th percentile") in stretched

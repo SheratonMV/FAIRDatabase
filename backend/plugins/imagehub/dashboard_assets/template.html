@@ -378,7 +378,7 @@ function thumbnail(row, hidden) {
   if (!image) return "";
   const notes = (S.data.annotations[imageKey(row)] || []).filter(a => !hidden.has(a.label));
   const overlay = notes.map(a => `<g fill="none" stroke="${labelColour(a.label)}" stroke-width="1.5">${a.shapes.map(shapeMarkup).join("")}</g>`).join("");
-  return `<div class="thumb"><div class="pic"><img src="${esc(image.src)}" alt="${esc(row.original_name)}">${overlay ? `<svg viewBox="0 0 ${image.w} ${image.h}" preserveAspectRatio="none">${overlay}</svg>` : ""}</div>
+  return `<div class="thumb"><div class="pic"><img src="${esc(image.src)}" alt="${esc(row.original_name)}"${image.contrast ? ` title="${esc(image.contrast)}"` : ""}>${overlay ? `<svg viewBox="0 0 ${image.w} ${image.h}" preserveAspectRatio="none">${overlay}</svg>` : ""}</div>
     <div class="cap"><b>${esc(L().caption.title ? row[L().caption.title] : "")}</b> · ${esc(timeText(timeOf(row)))}<br>${esc((L().caption.text || []).map(c => withUnit(row, c)).filter(v => v).join(" "))}</div></div>`;
 }
 function annotatorControls() {
@@ -448,7 +448,7 @@ function renderImages() {
   });
   const hidden = new Set(ui("hidden", []));
   const cards = [...perWell.values()].sort((a, b) => a.row.__key.localeCompare(b.row.__key, "en", { numeric: true }));
-  return `<div class="intro"><h2>Images</h2><p>One thumbnail per ${esc(sample())}, closest to the chosen time. Full-resolution files are in the images folder of the export.</p></div>
+  return `<div class="intro"><h2>Images</h2><p>One thumbnail per ${esc(sample())}, closest to the chosen time. Full-resolution files are in the images folder of the export.</p>${d.info.contrast ? `<p class="note" data-contrast>${esc(d.info.contrast)} Hover a thumbnail for its values.</p>` : ""}</div>
   <section class="card"><div class="controls">
     ${select("imgExperiment", capital(groupWord()), experiments.map(e => [e, e]), experiment)}
     ${select("imgChannel", "Channel", channels.map(c => [c, c]), channel)}
