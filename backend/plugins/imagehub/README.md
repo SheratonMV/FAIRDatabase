@@ -173,7 +173,10 @@ annotations will be theirs. An entry whose image belongs to someone else is list
 Needs at least one filter: `--name`, `--group` (or `--experiment`), `--field NAME=VALUE`
 for an image field from the file name or an extra field (repeat it for more), `--source-zip` or
 `--annotated`. Already uploaded files are skipped. TIFF files also get a JPEG
-preview, because browsers cannot show TIFF. Bucket keys start with the dataset id:
+preview of the same size, because browsers cannot show TIFF. An 8-bit image is shown as
+it is. A 16-bit greyscale image (often dim) gets a contrast stretch, per image: the
+0.5th to 99.5th percentile of its pixel values as black to white (`display.py`). The file in the
+bucket is the original. Other pixel formats get no preview. Bucket keys start with the dataset id:
 `<dataset>/<experiment>/<image id>_<file name>`.
 
 ```bash
@@ -308,7 +311,9 @@ would show its value.
 ## Dashboard
 
 One file with no external requests; a Content-Security-Policy blocks them. A dashboard
-in an export has its data, thumbnails (about 256 px) and annotation shapes embedded. If
+in an export has its data, thumbnails (about 256 px) and annotation shapes embedded.
+Thumbnails of 16-bit images get the same contrast stretch as the previews; the Images
+tab and `README.txt` say so, and a thumbnail's tooltip gives its values. If
 the file would pass 20 MB, the thumbnails are left out and the export says so. **Open
 file** also takes a `metadata.csv` or Excel file in that layout, without thumbnails.
 

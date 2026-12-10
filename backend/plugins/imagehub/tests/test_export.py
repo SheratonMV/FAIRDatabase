@@ -7,7 +7,9 @@ import os
 import re
 import zipfile
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from plugins.imagehub import export as export_module
 from plugins.imagehub import config
@@ -17,7 +19,8 @@ from plugins.imagehub.export import (
 )
 from plugins.imagehub.helpers import NO_DESCRIPTION, legend_descriptions
 
-from .test_image_flow import ZIP_NAME, _tiff, stack  # noqa: F401 (fixture)
+from .test_dashboard import _embedded
+from .test_image_flow import MEMBER, ZIP_NAME, _tiff, stack  # noqa: F401 (fixture)
 
 
 EXAMPLE = config.load_file(os.path.join(config.DATASET_DIRS[0], "spheroid_example.yaml"))
@@ -371,3 +374,38 @@ def test_exclude_refuses_what_would_still_show_the_column():
     config.Dataset(raw, "exclude.yaml")
     raw["dashboard"]["group"] = "tissue"
     _refused(raw, "dashboard.group: column 'tissue' is in export.exclude")
+
+
+def test_the_readme_states_the_stretch_of_16_bit_thumbnails():
+    images = [_image()]
+    plain = _readme({}, images, 1, [], {}, [], {}, EXAMPLE)
+    assert "16-bit" not in plain
+    stretched = _readme({}, images, 1, [], {}, [], {}, EXAMPLE, stretched=3)
+    assert ("3 of its thumbnails are of 16-bit images. Thumbnails of 16-bit images are shown "
+            "with a contrast stretch per image: the 0.5th to 99.5th percentile") in stretched
+
+
+@pytest.mark.parametrize("too_large", [False, True])
+def test_the_export_states_the_stretch_only_with_the_thumbnails(
+        stack, export_dir, monkeypatch, tmp_path, too_large):
+    # The fixture's image on disk becomes a 16-bit one.
+    out = io.BytesIO()
+    Image.fromarray(np.arange(0, 768, dtype=np.uint16).reshape(24, 32) * 10).save(out, "TIFF")
+    with zipfile.ZipFile(tmp_path / ZIP_NAME, "w") as zf:
+        zf.writestr(MEMBER, out.getvalue())
+    if too_large:
+        monkeypatch.setattr("plugins.imagehub.dashboard.MAX_BYTES", 1000)
+    client = stack["client"]
+    body = _create(client, min_regions="0", from_day="0", to_day="0.05").get_json()
+    archive = _zip(client, body)
+    readme = archive.read("README.txt").decode()
+    data = _embedded(archive.read("dashboard.html").decode())
+    if too_large:
+        assert body["dashboard_note"] and data["images"] == {}
+        assert "16-bit" not in readme and "contrast" not in data["info"]
+    else:
+        assert body["dashboard_note"] is None
+        assert "1 of its thumbnails are of 16-bit images." in readme
+        assert data["info"]["contrast"].startswith("Thumbnails of 16-bit images")
+        assert next(iter(data["images"].values()))["contrast"]
+    client.delete(f"/imagehub/api/exports/{body['id']}", json={})

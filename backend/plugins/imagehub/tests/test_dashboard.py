@@ -39,9 +39,24 @@ def test_thumbnail_is_small_and_keeps_the_original_size_for_the_overlay():
 
 def test_thumbnail_refuses_other_pixel_formats_and_junk():
     out = io.BytesIO()
-    Image.new("I;16", (4, 4)).save(out, "TIFF")
+    Image.new("F", (4, 4)).save(out, "TIFF")
     assert make_thumbnail(out.getvalue()) is None
     assert make_thumbnail(b"nope") is None
+
+
+def test_a_16_bit_thumbnail_is_stretched_and_says_so_an_8_bit_one_not():
+    out = io.BytesIO()
+    Image.new("I;16", (600, 400), 3000).save(out, "TIFF")
+    thumbnail = make_thumbnail(out.getvalue())
+    assert (thumbnail["w"], thumbnail["h"]) == (600, 400)
+    assert thumbnail["contrast"].startswith("16-bit image, shown with a contrast stretch")
+    assert make_thumbnail(_jpeg())["contrast"] is None
+
+
+def test_the_page_states_the_stretch_when_there_is_one():
+    from plugins.imagehub.display import THUMBNAIL_NOTE
+    html, _ = build_dashboard(CSV, {}, {}, [], {"contrast": THUMBNAIL_NOTE})
+    assert "0.5th to 99.5th percentile" in html and "data-contrast" in html
 
 
 def test_page_blocks_the_network_and_loads_nothing_external():
@@ -117,3 +132,13 @@ def test_too_large_drops_thumbnails_and_says_so(monkeypatch):
     data = _embedded(html)
     assert "left out" in note and data["images"] == {} and data["info"]["thumbnails"] == note
     assert len(html.encode()) < 2 * 1024 * 1024
+
+
+def test_the_stretch_note_is_left_out_with_the_thumbnails(monkeypatch):
+    from plugins.imagehub.display import THUMBNAIL_NOTE
+    monkeypatch.setattr(dashboard, "MAX_BYTES", 2 * 1024 * 1024)
+    big = {"images/a.tif": {"src": "x" * (3 * 1024 * 1024), "w": 8, "h": 6,
+                            "contrast": "stretched"}}
+    html, note = build_dashboard(CSV, big, {}, [], {"contrast": THUMBNAIL_NOTE})
+    data = _embedded(html)
+    assert note and data["images"] == {} and "contrast" not in data["info"]

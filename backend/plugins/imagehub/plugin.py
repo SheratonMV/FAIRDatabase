@@ -21,7 +21,7 @@ PLUGIN = Plugin(
 
     # Import names; pip names are in requirements.txt (Pillow imports as PIL,
     # PyYAML as yaml).
-    required_packages=["openpyxl", "PIL", "yaml"],
+    required_packages=["numpy", "openpyxl", "PIL", "yaml"],
 
     storage_buckets=[{
         "id": "imagehub-images",

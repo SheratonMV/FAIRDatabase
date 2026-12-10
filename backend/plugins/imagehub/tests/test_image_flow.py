@@ -4,6 +4,7 @@ import json
 import uuid
 import zipfile
 
+import numpy as np
 import pytest
 import requests
 from flask import g
@@ -244,3 +245,17 @@ def test_detail_page_draws_regions(stack):
     page = client.get(f"/imagehub/ui/images/{image_id}").get_data(as_text=True)
     assert 'id="imagehub-overlay"' in page and "test: 0 regions" in page
     assert "(1 could not be drawn)" in page  # the fixture's ellipse has no coordinates
+
+
+def test_a_16_bit_image_gets_a_stretched_preview(stack, monkeypatch):
+    out = io.BytesIO()
+    Image.fromarray(np.arange(0, 768, dtype=np.uint16).reshape(24, 32) * 10).save(out, "TIFF")
+    monkeypatch.setattr(ingest, "read_member", lambda *args, **kwargs: out.getvalue())
+    client, image_id = stack["client"], stack["image_id"]
+    assert client.post("/imagehub/api/upload", json={"image_ids": [image_id]}).status_code == 200
+    image = client.get(f"/imagehub/api/images/{image_id}").get_json()
+    assert image["preview_path"]
+    preview = Image.open(io.BytesIO(requests.get(image["display_url"], timeout=20).content))
+    assert preview.mode == "L" and preview.size == (32, 24)
+    page = client.get(f"/imagehub/ui/images/{image_id}").get_data(as_text=True)
+    assert 'id="imagehub-overlay"' in page and "no browser preview" not in page
