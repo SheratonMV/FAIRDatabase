@@ -117,6 +117,10 @@ All run inside the container. In the examples, `$SP` stands for
 email. Every step can be repeated: a re-run adds no duplicates. Every command takes
 `--dataset <id>`, and otherwise works on the active dataset.
 
+What a command writes belongs to the `--as` user. Two users who load a workbook or zip
+of the same name each get rows of their own, and neither user's re-run changes the
+other's rows.
+
 ### 1. Import sample rows
 
 Reads the workbooks (xlsx, csv, a folder or a zip) into `imagehub_wells`: `--source`,
@@ -134,7 +138,8 @@ next to the derived one.
 ### 2. Catalog the images
 
 Lists the zips, without extracting, and links images to sample rows. Same `--apply`
-rule.
+rule. Images are linked only to the `--as` user's own sample rows; a dry run without
+`--as` matches against every user's rows, and says so.
 
 ```bash
 $SP catalog
@@ -148,11 +153,20 @@ To compare image folders with experiment names: `$SP propose-aliases`.
 The annotator comes from the file name, by `annotations.annotator_pattern`.
 
 ```bash
-$SP import-via --as you@example.org --member "Annotation/<folder>/set_AA.json" --upload-json
+$SP import-via --as you@example.org --member "Annotation/<folder>/set_AA.json"
+$SP import-via --as you@example.org --member "Annotation/<folder>/set_AA.json" --apply --upload-json
 ```
 
-`--upload-json` also puts the original file in the bucket. Inside a nested zip, write
-the path as `<zip>!/<member>`. Entries that cannot be linked are listed, not fatal.
+Without `--apply` nothing is written: it lists each entry as `would insert`, `would
+update`, `unchanged` or the reason it cannot be linked, with counts. (Before this
+version `import-via` wrote straight away; a script that calls it now needs `--apply`.)
+`--upload-json` also puts the original file in the bucket, with `--apply` only. Inside a
+nested zip, write the path as `<zip>!/<member>`. Entries that cannot be linked are
+listed, not fatal.
+
+Entries are linked only to the `--as` user's own images, for an admin too, because the
+annotations will be theirs. An entry whose image belongs to someone else is listed as
+`image_of_another_user`.
 
 ### 4. Upload a selection
 
@@ -176,6 +190,8 @@ $SP export --as you@example.org --experiment "<name>" --treatment ibrutinib --fr
 
 Besides `--min-regions`, `--annotated` and `--in-bucket`, the options are the dataset's
 `ui.filters`, by query parameter (`from_day` is `--from-day`); `--list-filters` shows them.
+As on the page, a curator exports only their own images and sample rows, an admin
+everyone's.
 
 The **Export** button on the search page does the same for the current filters, up to
 500 images. Zips stay in `backend/uploads/imagehub-exports/` until deleted with
