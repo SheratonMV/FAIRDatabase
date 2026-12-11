@@ -240,3 +240,24 @@ def test_an_extra_field_cannot_be_a_match_key():
     raw["images"]["match"]["keys"][0]["image"] = "disc_area"
     with pytest.raises(ConfigError, match="no field 'disc_area' in images.filename"):
         Dataset(raw, "extra as key")
+
+
+def test_the_dashboard_names_its_own_group_with_group_label():
+    from plugins.imagehub import export
+    raw = _example()
+    assert export.dashboard_layout(Dataset(raw, "x.yaml"))["words"]["group"] == "experiment"
+    raw["dashboard"]["group_label"] = "plate"
+    layout = export.dashboard_layout(Dataset(raw, "x.yaml"))
+    assert layout["words"] == {"group": "plate", "sample": "well"}
+
+
+def test_group_label_needs_a_group():
+    raw = _example()
+    raw["dashboard"]["group_label"] = "plate"
+    raw["dashboard"].pop("group")
+    with pytest.raises(ConfigError, match="dashboard.group_label.*needs dashboard.group"):
+        Dataset(raw, "x.yaml")
+    raw = _example()
+    raw["dashboard"]["group_label"] = ""
+    with pytest.raises(ConfigError, match="dashboard.group_label"):
+        Dataset(raw, "x.yaml")

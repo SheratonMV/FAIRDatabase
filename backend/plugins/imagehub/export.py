@@ -220,7 +220,9 @@ def _wells_without_images(cur, images, dataset, owner_id=None):
 
 def dashboard_layout(dataset):
     """What the dashboard page needs to know of the dataset: its dashboard section,
-    plus the words the README uses for a group and a sample row."""
+    plus its words for a group and a sample row: those of README.txt, unless
+    ``dashboard.group_label`` names the group of ``dashboard.group``, which can be
+    another thing than the images/ folders README.txt speaks of."""
     contents = {"group": "group", "sample": "sample row", **(dataset.export.get("contents") or {})}
     # Lists of preferences may name sheet columns: excluded ones are left out of the page.
     excluded = config.excluded_names(dataset.export)
@@ -229,7 +231,8 @@ def dashboard_layout(dataset):
         if key in _PREFERENCE_LISTS else value
         for key, value in dataset.dashboard.items()
     }
-    return {**layout, "words": {"group": contents["group"], "sample": contents["sample"]}}
+    group = dataset.dashboard.get("group_label") or contents["group"]
+    return {**layout, "words": {"group": group, "sample": contents["sample"]}}
 
 
 _PREFERENCE_LISTS = ("not_measured", "not_grouped", "colour_by", "compare_by", "values")

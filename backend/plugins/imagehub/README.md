@@ -326,6 +326,11 @@ file** also takes a `metadata.csv` or Excel file in that layout, without thumbna
 | Image vs values | Any two numeric columns, one dot per sample row. Click a dot for its images |
 | Annotation status | Annotated images and regions per group and annotator |
 
+The page names a group with the word of `export.contents.group`, as `README.txt` does,
+unless `dashboard.group_label` gives one: set it when `dashboard.group` is another
+column than the export's folders, e.g. `group: compound` with `group_label: compound`
+while the images are in one folder per plate.
+
 Which columns the page treats specially comes from the config's `dashboard` section,
 which the export puts in the page; the example config also renames two tabs to "Flow
 endpoints" and "Image vs flow". A file opened by hand keeps the layout of the dashboard
