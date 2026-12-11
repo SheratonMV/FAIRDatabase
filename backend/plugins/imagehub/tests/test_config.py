@@ -106,6 +106,8 @@ def test_unknown_keys_are_refused_with_their_place():
     (lambda r: r["dashboard"].update(group="nope"), "no column 'nope' in export.sections"),
     (lambda r: r["dashboard"].update(label="{experiment} {nope}"), "no column 'nope'"),
     (lambda r: r["dashboard"]["units"].update(tissue="nope"), "dashboard.units.tissue"),
+    (lambda r: r["dashboard"].update(caption={"title": "{vid} · {nope}"}), "no column 'nope'"),
+    (lambda r: r["dashboard"].update(caption={"title": "nope"}), "no column 'nope'"),
     (lambda r: r["dashboard"]["sample_fields"].update(tissue="sample.tissue"), "not in dashboard.key"),
     (lambda r: r["dashboard"]["sample_fields"].update(vid="image.vid"), "must be one of: group, sample"),
     (lambda r: r["dashboard"]["tabs"].update(extra="X"), "unknown key(s) extra"),
@@ -240,3 +242,10 @@ def test_an_extra_field_cannot_be_a_match_key():
     raw["images"]["match"]["keys"][0]["image"] = "disc_area"
     with pytest.raises(ConfigError, match="no field 'disc_area' in images.filename"):
         Dataset(raw, "extra as key")
+
+
+def test_a_caption_title_is_a_column_or_a_pattern_of_columns():
+    for title in ("vid", "{vid} · well {well}"):
+        raw = _example()
+        raw["dashboard"]["caption"] = {"title": title}
+        assert Dataset(raw, "x.yaml").dashboard["caption"]["title"] == title
