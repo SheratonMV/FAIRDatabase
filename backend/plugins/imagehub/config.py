@@ -597,7 +597,7 @@ def _check_export(c, raw, refs):
 _DASHBOARD_KEYS = {
     "title", "group", "key", "label", "time", "channel", "units", "caption", "expected",
     "not_measured", "not_grouped", "colour_by", "compare_by", "values", "annotator", "tabs",
-    "sample_fields",
+    "sample_fields", "group_label",
 }
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 
@@ -624,6 +624,12 @@ def _check_dashboard(c, raw, refs, export_columns, excluded):
             c.text(d[key], f"dashboard.{key}")
     if "group" in d:
         column(d["group"], "dashboard.group")
+    if "group_label" in d:
+        # The dashboard's word for a group of its own column, e.g. "compound", where
+        # export.contents.group names the images/ folders of the export.
+        c.text(d["group_label"], "dashboard.group_label")
+        if "group" not in d:
+            c.fail("dashboard.group_label", "needs dashboard.group")
     for key in ("key", "time", "channel", "expected"):
         if key in d:
             columns(d[key], f"dashboard.{key}")

@@ -329,6 +329,11 @@ file** also takes a `metadata.csv` or Excel file in that layout, without thumbna
 | Image vs values | Any two numeric columns, one dot per sample row. Click a dot for its images |
 | Annotation status | Annotated images and regions per group and annotator |
 
+The page names a group with the word of `export.contents.group`, as `README.txt` does,
+unless `dashboard.group_label` gives one: set it when `dashboard.group` is another
+column than the export's folders, e.g. `group: compound` with `group_label: compound`
+while the images are in one folder per plate.
+
 A tab with nothing to show is left out: Time series without a time column, Annotation
 status when no image has a region count.
 
