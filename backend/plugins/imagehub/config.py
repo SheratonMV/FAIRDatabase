@@ -648,7 +648,10 @@ def _check_dashboard(c, raw, refs, export_columns, excluded):
     if "caption" in d:
         cap = c.mapping(d["caption"], "dashboard.caption", {"title", "text"})
         if "title" in cap:
-            column(cap["title"], "dashboard.caption.title")
+            # A column, or a pattern of columns such as "{well} · site {site}".
+            c.text(cap["title"], "dashboard.caption.title")
+            for name in _PLACEHOLDER_RE.findall(cap["title"]) or [cap["title"]]:
+                column(name, "dashboard.caption.title")
         if "text" in cap:
             columns(cap["text"], "dashboard.caption.text")
     if "tabs" in d:

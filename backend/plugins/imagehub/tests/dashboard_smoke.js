@@ -147,7 +147,44 @@ D.load({ columns: plain, rows: rows.map(r => keep.map(i => r[i])), name: "no reg
 checkAll("no regions");
 assert.ok(/images per well/.test(D.renderTab("time")));
 
-// 5. Optional: a generated dashboard and another file.
+// Without region columns: no Annotation status tab; a time column keeps Time series.
+const noRegionTabs = D.shownTabs().map(t => t[0]);
+assert.ok(noRegionTabs.includes("time") && !noRegionTabs.includes("annot"), `tabs: ${noRegionTabs}`);
+D.S.tab = "annot";
+assert.strictEqual(D.currentTab(), "overview", "a hidden tab falls back to Overview");
+
+// 5. A dataset without a time axis and with one channel per group, and a caption
+// pattern: no Time slider, no Channel selector, no stray dot, no Time series tab.
+D.S.ui = {}; D.S.tab = "overview";
+D.load({ columns: COLUMNS, rows, images, annotations, wells_without_images: [], info: {}, name: "no time",
+  layout: { ...LAYOUT, time: [], caption: { title: "{well} · field {field}" } } });
+checkAll("no time");
+const noTime = D.renderTab("images");
+assert.ok(!/data-ui="imgTime"/.test(noTime), "no Time slider without a time axis");
+assert.ok(!/data-ui="imgChannel"/.test(noTime), "no Channel selector for one channel");
+assert.ok(noTime.includes("<b>A1 · field 1</b><br>"), `caption: ${noTime.match(/class="cap">.{0,80}/)}`);
+assert.ok(!/closest to the chosen time/.test(noTime));
+assert.strictEqual(D.shownTabs().map(t => t[0]).join(), ["overview", "images", "flow", "scatter", "annot"].join());
+// Region columns that are all empty are no annotations either.
+D.load({ columns: COLUMNS, rows: rows.map(r => r.map((v, j) => (COLUMNS[j].startsWith("regions_") ? "" : v))),
+  images, annotations: {}, wells_without_images: [], info: {}, name: "empty regions",
+  layout: { ...LAYOUT, time: [] } });
+checkAll("empty regions");
+assert.strictEqual(D.shownTabs().map(t => t[0]).join(), ["overview", "images", "flow", "scatter"].join());
+// With a time axis: the slider and every tab are there, and a caption without a title has no dot.
+D.S.ui = {};
+D.load({ columns: COLUMNS, rows, images, annotations, wells_without_images: [], info: {}, name: "time",
+  layout: { ...LAYOUT, caption: {} } });
+const withTime = D.renderTab("images");
+assert.ok(/data-ui="imgTime"/.test(withTime));
+assert.ok(/class="cap">1d 0h 0m<br>/.test(withTime), `caption: ${withTime.match(/class="cap">.{0,40}/)}`);
+assert.strictEqual(D.shownTabs().length, D.TABS.length);
+// Two channels in one group: the Channel selector is there.
+D.load({ columns: COLUMNS, rows: rows.map((r, i) => (i === 2 ? r.map((v, j) => (COLUMNS[j].startsWith("channel") ? "tif" : v)) : r)),
+  images, annotations, wells_without_images: [], info: {}, name: "channels", layout: LAYOUT });
+assert.ok(/data-ui="imgChannel"/.test(D.renderTab("images")), "a Channel selector for two channels");
+
+// 6. Optional: a generated dashboard and another file.
 if (htmlArg) {
   const embedded = JSON.parse(page.split('id="embedded" type="application/json">')[1].split("</script>")[0]);
   D.load(embedded);

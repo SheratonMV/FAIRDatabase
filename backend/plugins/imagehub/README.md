@@ -313,7 +313,10 @@ would show its value.
 One file with no external requests; a Content-Security-Policy blocks them. A dashboard
 in an export has its data, thumbnails (about 256 px) and annotation shapes embedded.
 Thumbnails of 16-bit images get the same contrast stretch as the previews; the Images
-tab and `README.txt` say so, and a thumbnail's tooltip gives its values. If
+tab and `README.txt` say so, and a thumbnail's tooltip gives its values. A thumbnail's
+caption is `dashboard.caption.title` (a column, or a pattern such as
+`"{well} · site {site}"`) and the time point; there is no time slider without a time
+column, and no channel selector for a group with one channel. If
 the file would pass 20 MB, the thumbnails are left out and the export says so. **Open
 file** also takes a `metadata.csv` or Excel file in that layout, without thumbnails.
 
@@ -330,6 +333,9 @@ The page names a group with the word of `export.contents.group`, as `README.txt`
 unless `dashboard.group_label` gives one: set it when `dashboard.group` is another
 column than the export's folders, e.g. `group: compound` with `group_label: compound`
 while the images are in one folder per plate.
+
+A tab with nothing to show is left out: Time series without a time column, Annotation
+status when no image has a region count.
 
 Which columns the page treats specially comes from the config's `dashboard` section,
 which the export puts in the page; the example config also renames two tabs to "Flow

@@ -106,6 +106,8 @@ def test_unknown_keys_are_refused_with_their_place():
     (lambda r: r["dashboard"].update(group="nope"), "no column 'nope' in export.sections"),
     (lambda r: r["dashboard"].update(label="{experiment} {nope}"), "no column 'nope'"),
     (lambda r: r["dashboard"]["units"].update(tissue="nope"), "dashboard.units.tissue"),
+    (lambda r: r["dashboard"].update(caption={"title": "{vid} · {nope}"}), "no column 'nope'"),
+    (lambda r: r["dashboard"].update(caption={"title": "nope"}), "no column 'nope'"),
     (lambda r: r["dashboard"]["sample_fields"].update(tissue="sample.tissue"), "not in dashboard.key"),
     (lambda r: r["dashboard"]["sample_fields"].update(vid="image.vid"), "must be one of: group, sample"),
     (lambda r: r["dashboard"]["tabs"].update(extra="X"), "unknown key(s) extra"),
@@ -261,3 +263,11 @@ def test_group_label_needs_a_group():
     raw["dashboard"]["group_label"] = ""
     with pytest.raises(ConfigError, match="dashboard.group_label"):
         Dataset(raw, "x.yaml")
+
+
+
+def test_a_caption_title_is_a_column_or_a_pattern_of_columns():
+    for title in ("vid", "{vid} · well {well}"):
+        raw = _example()
+        raw["dashboard"]["caption"] = {"title": title}
+        assert Dataset(raw, "x.yaml").dashboard["caption"]["title"] == title
