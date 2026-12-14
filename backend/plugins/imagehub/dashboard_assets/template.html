@@ -167,6 +167,17 @@ const withUnit = (row, column) => {
 };
 const unitColumns = () => Object.keys(L().units).filter(has);
 const tabLabel = ([key, label]) => (S.data && L().tabs[key]) || label;
+// A tab with nothing to show is left out: Time series without a time column, and
+// Annotation status without a region count in any row.
+const tabShown = ([key]) => {
+  const d = S.data;
+  if (key === "time") return Boolean(L().time) && has(L().time) && d.rows.some(r => r[L().time] !== "");
+  if (key === "annot") return d.regionColumns.some(c => d.rows.some(r => r[c] !== ""));
+  return true;
+};
+const shownTabs = () => TABS.filter(tabShown);
+// The chosen tab, or Overview when the file shown has no data for it.
+const currentTab = () => (shownTabs().some(([key]) => key === S.tab) ? S.tab : "overview");
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 function load(payload) {
@@ -373,13 +384,19 @@ function shapeMarkup(shape) {
   if (!["polygon", "polyline", "ellipse", "circle", "rect"].includes(tag)) return "";
   return `<${tag} vector-effect="non-scaling-stroke" ${Object.entries(attrs).map(([k, v]) => `${esc(k)}="${esc(v)}"`).join(" ")}></${tag}>`;
 }
+// The caption's title: one column, or a pattern such as "{well} · site {site}".
+const captionTitle = row => {
+  const title = L().caption.title;
+  if (!title) return "";
+  return title.includes("{") ? title.replace(/\{([^{}]+)\}/g, (_, c) => row[c] || "") : (row[title] || "");
+};
 function thumbnail(row, hidden) {
   const image = S.data.images[imageKey(row)];
   if (!image) return "";
   const notes = (S.data.annotations[imageKey(row)] || []).filter(a => !hidden.has(a.label));
   const overlay = notes.map(a => `<g fill="none" stroke="${labelColour(a.label)}" stroke-width="1.5">${a.shapes.map(shapeMarkup).join("")}</g>`).join("");
   return `<div class="thumb"><div class="pic"><img src="${esc(image.src)}" alt="${esc(row.original_name)}"${image.contrast ? ` title="${esc(image.contrast)}"` : ""}>${overlay ? `<svg viewBox="0 0 ${image.w} ${image.h}" preserveAspectRatio="none">${overlay}</svg>` : ""}</div>
-    <div class="cap"><b>${esc(L().caption.title ? row[L().caption.title] : "")}</b> · ${esc(timeText(timeOf(row)))}<br>${esc((L().caption.text || []).map(c => withUnit(row, c)).filter(v => v).join(" "))}</div></div>`;
+    <div class="cap">${[captionTitle(row) && `<b>${esc(captionTitle(row))}</b>`, esc(timeText(timeOf(row)))].filter(v => v).join(" · ")}<br>${esc((L().caption.text || []).map(c => withUnit(row, c)).filter(v => v).join(" "))}</div></div>`;
 }
 function annotatorControls() {
   const labels = [...new Set(Object.values(S.data.annotations).flat().map(a => a.label))].sort();
@@ -448,11 +465,11 @@ function renderImages() {
   });
   const hidden = new Set(ui("hidden", []));
   const cards = [...perWell.values()].sort((a, b) => a.row.__key.localeCompare(b.row.__key, "en", { numeric: true }));
-  return `<div class="intro"><h2>Images</h2><p>One thumbnail per ${esc(sample())}, closest to the chosen time. Full-resolution files are in the images folder of the export.</p>${d.info.contrast ? `<p class="note" data-contrast>${esc(d.info.contrast)} Hover a thumbnail for its values.</p>` : ""}</div>
+  return `<div class="intro"><h2>Images</h2><p>One thumbnail per ${esc(sample())}${times.length ? ", closest to the chosen time" : ""}. Full-resolution files are in the images folder of the export.</p>${d.info.contrast ? `<p class="note" data-contrast>${esc(d.info.contrast)} Hover a thumbnail for its values.</p>` : ""}</div>
   <section class="card"><div class="controls">
     ${select("imgExperiment", capital(groupWord()), experiments.map(e => [e, e]), experiment)}
-    ${select("imgChannel", "Channel", channels.map(c => [c, c]), channel)}
-    <label>Time <input type="range" data-ui="imgTime" min="0" max="${Math.max(times.length - 1, 0)}" value="${index}"> <b>${esc(timeText(target))}</b></label>
+    ${channels.length > 1 ? select("imgChannel", "Channel", channels.map(c => [c, c]), channel) : ""}
+    ${times.length ? `<label>Time <input type="range" data-ui="imgTime" min="0" max="${times.length - 1}" value="${index}"> <b>${esc(timeText(target))}</b></label>` : ""}
     ${annotatorControls()}
   </div>
   <div class="thumbs">${cards.slice(0, MAX_THUMBS).map(c => thumbnail(c.row, hidden)).join("")}</div>
@@ -610,7 +627,8 @@ function render() {
     main.innerHTML = `<div class="empty"><h2>Open a file to build the dashboard</h2><p>Choose a metadata.csv from an export, or an Excel file in that layout.</p>${S.error ? `<p class="bad">${esc(S.error)}</p>` : ""}<div class="drop" id="drop">Drop a file here</div></div>`;
     return;
   }
-  tabs.innerHTML = TABS.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${S.tab === t[0]}">${esc(tabLabel(t))}</button>`).join("");
+  S.tab = currentTab();
+  tabs.innerHTML = shownTabs().map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${S.tab === t[0]}">${esc(tabLabel(t))}</button>`).join("");
   main.innerHTML = (S.error ? `<div class="warn">${esc(S.error)}</div>` : "") + renderTab(S.tab);
 }
 function openFile(file) {
@@ -665,7 +683,7 @@ function boot() {
 }
 if (typeof document !== "undefined") boot();
 if (typeof globalThis !== "undefined" && typeof document === "undefined") {
-  globalThis.ImageHubDashboard = { S, load, renderTab, TABS, readBytes, num, median, ticks, colourMap, esc, dodgeLabels, defaultRegionColumn, tabLabel, LABEL_GAP };
+  globalThis.ImageHubDashboard = { S, load, renderTab, TABS, shownTabs, currentTab, readBytes, num, median, ticks, colourMap, esc, dodgeLabels, defaultRegionColumn, tabLabel, LABEL_GAP };
 }
 </script>
 </body>
