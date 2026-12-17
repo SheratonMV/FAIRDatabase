@@ -1,0 +1,10 @@
+FAIRDatabase
+Copyright 2024-2026 University of Amsterdam and the FAIRDatabase contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Contributors agreed to license their contributions under Apache-2.0 in
+GitHub issue #27.
+
+This product bundles SheetJS (xlsx.full.min.js), Copyright (C) 2013-present
+SheetJS LLC, licensed under the Apache License, Version 2.0
+(see backend/plugins/imagehub/dashboard_assets/LICENSE-SheetJS.txt).
