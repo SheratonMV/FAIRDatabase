@@ -140,6 +140,22 @@ refuses to replace a file that is there unless you add `--force`. Read every lin
 the draft: group names such as `part3` need a better name, and `ui` columns, sorting,
 `derived` fields and the dashboard are not drafted.
 
+What it does not do:
+
+- It builds one pattern, from the most common form of the names. If another kind of
+  image outnumbers the one you want (patches cut from full fields of view, masks,
+  augmented copies), the draft follows that kind: it parses and links those, and not
+  yours. Check the summary's "built from the most common form of the names (x% of
+  them)" line and the names that do not match; if your images are among those, write
+  the pattern for their form, or leave the other kind out with `images.skip`.
+- Values are compared as written, after removing outer spaces: a sheet with `d15` and
+  names with `D15` gives no key.
+- Group names that come from neither a column nor a word are `part<N>`.
+- No `derived` fields, `ui` columns or sort order, `extra_fields` or dashboard.
+- The check for sensitive columns errs on the safe side (a compound such as "Retinoic
+  Acid" looks like a name and gets no filter), and it is no guarantee: check the sheet
+  yourself before the first export.
+
 ## Start the server
 
 The plugin runs in the FAIRDatabase stack (`backend/docker-compose.yml`). The disk with
