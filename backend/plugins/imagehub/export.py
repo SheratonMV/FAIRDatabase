@@ -102,7 +102,8 @@ def export_row(image, well):
 
 
 class _Reader:
-    """Reads image bytes, keeping big zips open: opening one costs a second."""
+    """Reads image bytes, keeping big zips open: opening one costs a second. An
+    archive can also be a folder of images (``ingest.open_archive``)."""
 
     def __init__(self, disk_root):
         self.disk_root = disk_root
@@ -118,7 +119,7 @@ class _Reader:
             path = os.path.join(self.disk_root, name)
             if not os.path.exists(path):
                 raise FileNotFoundError("disk not connected")
-            self.zips[name] = zipfile.ZipFile(path)
+            self.zips[name] = ingest.open_archive(path)
         member = image["source_member"]
         if ingest.NESTED_SEPARATOR not in member:
             return self.zips[name].read(member)

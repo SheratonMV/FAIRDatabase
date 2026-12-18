@@ -11,7 +11,8 @@ from flask import current_app, g
 
 from kernel.audit import record
 
-from . import config
+from . import config, ingest
+from .draft import DraftError, build_draft, describe
 from .export import ExportError, build_export
 from .helpers import treatment_flags
 from .ingest import (
@@ -440,6 +441,46 @@ def register(routes):
         )
         if result["dashboard_note"]:
             click.echo(result["dashboard_note"])
+
+    @routes.cli.command("init")
+    @click.option("--dataset", "dataset_id", required=True, metavar="ID",
+                  help="Id of the new dataset: a lower-case letter, then letters, digits or _.")
+    @click.option("--images", required=True,
+                  help="Zip or folder of images on the data disk: relative to it, or a full path.")
+    @click.option("--sheet", required=True, help="Sample sheet (.xlsx or .csv) on the data disk.")
+    @click.option("--sheet-name", help="Sheet of the workbook to read. Default: the first with rows.")
+    @click.option("--write", is_flag=True, help="Save the draft to datasets/local/<ID>.yaml.")
+    @click.option("--force", is_flag=True, help="With --write: replace a file that is there.")
+    def init(dataset_id, images, sheet, sheet_name, write, force):
+        """Draft a dataset config from a sample sheet and image file names.
+
+        Finds the sheet column whose values are in the file names, writes the
+        file name pattern and suggests filters. Prints the draft and what it
+        would match; changes nothing unless --write.
+        """
+        try:
+            result = build_draft(dataset_id, images, sheet, ingest.DISK_ROOT, sheet_name)
+        except DraftError as exc:
+            raise click.ClickException(str(exc))
+        target = os.path.join(config.DATASET_DIRS[1], f"{dataset_id}.yaml")
+        shipped = config.load_dir(config.DATASET_DIRS[0])
+        if write and dataset_id in shipped:
+            raise click.ClickException(f"{dataset_id!r} is the id of a shipped example "
+                                       f"({shipped[dataset_id].source}); choose another id")
+        if write and os.path.exists(target) and not force:
+            raise click.ClickException(f"{target} is already there; add --force to replace it")
+        if not write:
+            click.echo(result.yaml)
+        click.echo("\n".join(describe(result.summary)))
+        if write:
+            os.makedirs(config.DATASET_DIRS[1], exist_ok=True)
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(result.yaml)
+            click.echo(f"\nSaved to {target}. Check it, then run: "
+                       f"flask imagehub import-metadata --dataset {dataset_id}")
+        else:
+            click.echo("\nNothing saved. Add --write to save the draft to "
+                       f"datasets/local/{dataset_id}.yaml.")
 
 
 def filter_params(ds):

@@ -22,7 +22,8 @@ import yaml
 
 from kernel.env import get as env_get
 
-__all__ = ["ConfigError", "Dataset", "load_file", "load_dir", "datasets", "get", "DATASET_DIRS"]
+__all__ = ["ConfigError", "Dataset", "load_file", "load_dir", "datasets", "get", "DATASET_DIRS",
+           "archive_name"]
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 DATASET_DIRS = (os.path.join(_HERE, "datasets"), os.path.join(_HERE, "datasets", "local"))
@@ -242,8 +243,15 @@ def _check_images(c, raw, sample_fields):
     zips = set()
     for i, a in enumerate(im["archives"]):
         path = f"images.archives[{i}]"
-        c.mapping(a, path, {"zip", "group", "folder_level"}, required=("zip", "folder_level"))
-        zips.add(c.relative_name(a["zip"], f"{path}.zip"))
+        # A zip, or a folder of loose images: read the same way (ingest.open_archive).
+        c.mapping(a, path, {"zip", "folder", "group", "folder_level"}, required=("folder_level",))
+        if ("zip" in a) == ("folder" in a):
+            c.fail(path, "needs exactly one of zip, folder")
+        kind = "zip" if "zip" in a else "folder"
+        name = c.relative_name(a[kind], f"{path}.{kind}")
+        if name in zips:
+            c.fail(f"{path}.{kind}", "is listed twice")
+        zips.add(name)
         if "group" in a:
             c.text(a["group"], f"{path}.group")
         c.integer(a["folder_level"], f"{path}.folder_level", 1)
@@ -304,6 +312,12 @@ def _check_images(c, raw, sample_fields):
 
 
 EXTRA_TYPES = ("int", "float", "text")
+
+
+def archive_name(archive):
+    """The path of an ``images.archives`` entry: its zip or its folder. The catalog
+    keeps it as the image's ``source_zip``."""
+    return archive.get("zip") or archive["folder"]
 
 
 def _check_extra_fields(c, raw, filename_fields, sample_fields):
