@@ -53,6 +53,66 @@ BUCKET = "imagehub-images"
 NESTED_SEPARATOR = "!/"
 NESTED_ARCHIVES = (".zip", ".7z", ".rar")
 
+
+
+class _Member:
+    """A file of a FolderArchive, named like a zip member."""
+
+    def __init__(self, filename, file_size):
+        self.filename, self.file_size = filename, file_size
+
+
+class FolderArchive:
+    """A folder of loose images, read like a zip: ``infolist``, ``namelist`` and
+    ``read`` by member name ("sub/folder/name.tif"). A member name cannot leave
+    the folder."""
+
+    def __init__(self, path):
+        if not os.path.isdir(path):
+            raise FileNotFoundError(path)
+        self.path = os.path.realpath(path)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        pass
+
+    def infolist(self):
+        out = []
+        for directory, folders, files in os.walk(self.path):
+            folders.sort()
+            for name in sorted(files):
+                full = os.path.join(directory, name)
+                member = os.path.relpath(full, self.path).replace(os.sep, "/")
+                out.append(_Member(member, os.path.getsize(full)))
+        return out
+
+    def namelist(self):
+        return [m.filename for m in self.infolist()]
+
+    def _path(self, member):
+        full = os.path.realpath(os.path.join(self.path, member))
+        if os.path.isabs(member) or os.path.commonpath([self.path, full]) != self.path:
+            raise KeyError(f"{member}: not in the folder")
+        if not os.path.isfile(full):
+            raise KeyError(f"{member}: no such file in the folder")
+        return full
+
+    def read(self, member):
+        member = getattr(member, "filename", member)
+        with open(self._path(member), "rb") as fh:
+            return fh.read()
+
+
+def open_archive(path):
+    """A zip (``zipfile.ZipFile``) or a folder of images (FolderArchive)."""
+    return FolderArchive(path) if os.path.isdir(path) else zipfile.ZipFile(path)
+
+
 # Which zips hold images, which folders are copies, how folders map to experiments
 # and who annotated what: all of that is in the dataset config (config.py).
 
@@ -303,11 +363,11 @@ def image_folders(disk_root=DISK_ROOT, dataset=None):
     extensions, skipped = _extensions(ds), _skipped(ds)
     folders = {}
     for archive in ds.images["archives"]:
-        zip_name, family = archive["zip"], archive.get("group")
+        zip_name, family = config.archive_name(archive), archive.get("group")
         path = os.path.join(disk_root, zip_name)
         if not os.path.exists(path):
             continue
-        with zipfile.ZipFile(path) as zf:
+        with open_archive(path) as zf:
             for member in zf.namelist():
                 if not member.lower().endswith(extensions):
                     continue
@@ -542,17 +602,20 @@ def walk_images(disk_root=None, dataset=None):
     # Without a prefix no nested zip is opened: all of them go to the report.
     nested_prefix = annotation.get("nested_prefix")
     nested_groups = annotation.get("nested_groups") or {}
-    archives = {a["zip"]: a for a in ds.images["archives"]}
+    archives = {config.archive_name(a): a for a in ds.images["archives"]}
     images, unparsed, nested, missing = [], [], [], []
     for zip_name in (*archives, *([annotation_zip] if annotation_zip else [])):
         path = os.path.join(disk_root, zip_name)
         if not os.path.exists(path):
             missing.append(zip_name)
             continue
-        with zipfile.ZipFile(path) as zf:
+        with open_archive(path) as zf:
             for info in zf.infolist():
                 member = info.filename
                 if _is_junk(member):
+                    continue
+                # A zip in a folder that is itself listed in images.archives.
+                if isinstance(zf, FolderArchive) and f"{zip_name}/{member}" in archives:
                     continue
                 lower = member.lower()
                 if lower.endswith(NESTED_ARCHIVES):
@@ -807,9 +870,9 @@ def write_catalog_reports(report_dir, walked, images, status, cur, dataset=None,
 # ── Upload ────────────────────────────────────────────────────────────────────
 
 def read_member(source_zip, source_member, disk_root=None):
-    """Bytes of an image inside a zip, or inside a nested zip."""
+    """Bytes of an image inside a zip or folder, or inside a nested zip."""
     disk_root = disk_root or DISK_ROOT
-    with zipfile.ZipFile(os.path.join(disk_root, source_zip)) as zf:
+    with open_archive(os.path.join(disk_root, source_zip)) as zf:
         if NESTED_SEPARATOR not in source_member:
             return zf.read(source_member)
         outer, inner = source_member.split(NESTED_SEPARATOR, 1)

@@ -34,13 +34,23 @@ not compile or a field that does not exist stops the app with the file and key n
 | Section | Says |
 |---|---|
 | `metadata` | Which sheet headers become which fields (`header`, or `header_regex` with a unit), which fields a row needs, the columns of `metadata_long.csv` (`long_report`), and `derived` fields made with steps: `split`, `strip`, `lower`, `upper`, `synonyms`, `synonyms_any_case`, `split_off_prefix`, `replace`, `lower_capitalised`, `drop_empty`, `dedupe`. All other columns are kept in `props` under their own header |
-| `images` | Which zips to read, at which folder level the experiment is, which copies to skip, and how a file name becomes fields (one regex with named groups, then per field: groups, a sum, a copy, upper case, synonyms, whole numbers) |
+| `images` | Which zips or folders to read (`archives`), at which folder level the experiment is, which copies to skip, and how a file name becomes fields (one regex with named groups, then per field: groups, a sum, a copy, upper case, synonyms, whole numbers) |
 | `images.extra_fields` | Image values that do not come from the file name, such as a measurement made elsewhere: per field a `type` (`int`, `float` or `text`) and optionally a `label`, a `unit` and, for `float`, `decimals` for the pages. Set by `import-values`; kept by the catalog |
 | `images.match` | Which image field must equal which sample field (`keys`; a list field matches on any of its values), which sample field a folder names (`group_field`), aliases, and groups where a missing key takes the group's only value (`infer_single`) |
 | `annotations` | VIA files: the annotator's label from the file name, and labels for nested zips |
 | `ui` | The query page: filters (select, exact text, or a range with a scale over a whole-number field or a `float` extra field), sort order, result columns, and the rows of the image page |
 | `export` | The export zip: the columns of `metadata.csv` in sections, each with a description for `README.txt`, the sheet column groups, header merges, free-text notes, and `exclude`: columns that never go in an export |
 | `dashboard` | The dashboard in the export, by `metadata.csv` column: which columns name a sample row and its label, the group, time and channel columns, units, the thumbnail caption, expected columns, default groups and values, the annotator shown first, and tab names |
+
+An entry of `images.archives` is a zip, `{zip: <path>, folder_level: N}`, or a folder
+of loose images, `{folder: <path>, folder_level: N}`; both paths are relative to the
+disk root. A folder is read like a zip by the catalog, upload and export: its files are
+the members, named by their path inside the folder, and a member name cannot point out
+of the folder. For a folder entry the image's `source_zip` (in the catalog, the
+reports, the `import-values` csv and the export's `metadata.csv`) holds the folder
+path, and `source_member` the file's path inside it. A zip inside a listed folder is
+not opened (it is listed in `catalog_nested_not_opened.csv`), unless it is an
+`images.archives` entry of its own.
 
 In `ui` and `export` a field is named `group` (the image's experiment, or its folder),
 `image.<field>` (from the file name, or an extra field) or `sample.<field>` (from the
@@ -77,14 +87,74 @@ its values; until then they are stored but not shown.
 
 ### Adding a dataset
 
-1. Copy `datasets/spheroid_example.yaml` to `datasets/local/<id>.yaml`, set `id`,
-   `title` and remove `example: true`.
+1. Draft the config with `init` (below), or copy `datasets/spheroid_example.yaml` to
+   `datasets/local/<id>.yaml`, set `id`, `title` and remove `example: true`.
 2. Fill in `metadata` (with `source`, the sheets on the disk) and `images` for your sheets and file names. Dry runs show what
    would be read without writing anything: `import-metadata` lists the fields found per
    sheet, `catalog` lists how the images would link.
 3. Fill in `ui`, `export` and `dashboard` with your own fields.
 4. Restart the app. Commands take `--dataset <id>`; without it they use the active
    dataset.
+
+### Drafting a config: `init`
+
+The file name pattern is the hard part of a new config. `init` drafts it from your
+sample sheet and the names of your images:
+
+```bash
+$SP init --dataset my_plates --images plates/run1.zip --sheet plates/samples.xlsx
+$SP init --dataset my_plates --images plates/run1 --sheet plates/samples.csv --write
+```
+
+`--images` is a zip, or a folder of images (loose, or in zips; zips in zips are read
+too); `--sheet` an .xlsx or .csv, with `--sheet-name` for another sheet than the
+first. Both must be on the disk, given relative to `IMAGEHUB_DISK_ROOT` or as a full
+path. Nothing is extracted and nothing is written to the database.
+
+What it does:
+
+- It finds the sheet column whose values occur in the file names, as the whole name
+  or as a part of it, and makes it the match key. A column that tells rows apart wins
+  over one that many images share (a file name over a well).
+- It splits the names on `_ - .` and spaces and builds the pattern from their most
+  common form: parts that are the same in every name stay as written, digits become
+  `\d+`, letters a class such as `[A-Z]+`. A part whose values are in a sheet column
+  becomes a named group after that column; a number after a fixed word (`s1`, `day03`)
+  a whole-number group. Parts that vary without meaning, such as a GUID, become one
+  class without a group.
+- It proposes `images.archives`: a `zip` entry per zip, a `folder` entry for loose
+  images, with the first folder level whose names differ.
+- It suggests a select filter for each text column with 2 to 20 values. Columns that
+  may be sensitive are left out, and the summary says which and why: a header or values
+  that look like people's names (Grower, Imaged by, e-mail addresses), free text
+  (Notes, long values) or ids and codes (Sample ID, Barcode, T-0012). The check errs on
+  the safe side; add a filter by hand if you need one.
+- It adds an `export` with one column per field and an empty `exclude: []`. List the
+  sensitive columns there before the first export: the draft lists none.
+
+The draft is checked with the config loader before it is shown. The summary counts
+with that checked draft: how many files match the pattern, how many sheet rows and
+images are linked, and some names that do not match. Without `--write` it prints the
+draft and changes nothing; `--write` saves it to `datasets/local/<id>.yaml`, and
+refuses to replace a file that is there unless you add `--force`. Read every line of
+the draft: group names such as `part3` need a better name, and `ui` columns, sorting,
+`derived` fields and the dashboard are not drafted.
+
+What it does not do:
+
+- It builds one pattern, from the most common form of the names. If another kind of
+  image outnumbers the one you want (patches cut from full fields of view, masks,
+  augmented copies), the draft follows that kind: it parses and links those, and not
+  yours. Check the summary's "built from the most common form of the names (x% of
+  them)" line and the names that do not match; if your images are among those, write
+  the pattern for their form, or leave the other kind out with `images.skip`.
+- Values are compared as written, after removing outer spaces: a sheet with `d15` and
+  names with `D15` gives no key.
+- Group names that come from neither a column nor a word are `part<N>`.
+- No `derived` fields, `ui` columns or sort order, `extra_fields` or dashboard.
+- The check for sensitive columns errs on the safe side (a compound such as "Retinoic
+  Acid" looks like a name and gets no filter), and it is no guarantee: check the sheet
+  yourself before the first export.
 
 ## Start the server
 
@@ -137,7 +207,7 @@ next to the derived one.
 
 ### 2. Catalog the images
 
-Lists the zips, without extracting, and links images to sample rows. Same `--apply`
+Lists the zips and folders, without extracting, and links images to sample rows. Same `--apply`
 rule. Images are linked only to the `--as` user's own sample rows; a dry run without
 `--as` matches against every user's rows, and says so.
 
@@ -381,7 +451,10 @@ afterwards; run them on a separate test stack, not on a database with real data.
 second, invented dataset with nothing in common with spheroids (no wells, VIDs or
 annotations; one key column); `test_leaf_db.py` runs it next to the spheroid example
 in one database and checks that pages, filters, uploads and exports never mix them.
-`test_extra_values.py`, `test_extra_catalog_db.py` and `test_extra_values_db.py` cover
+`test_folder_archives.py` and `test_folder_archives_db.py` read the leaf discs from a
+folder: the config check, the catalog, upload, export and a folder that is gone.
+`test_init.py` drafts configs from synthetic plates, leaf discs, zips, folders and
+sheets. `test_extra_values.py`, `test_extra_catalog_db.py` and `test_extra_values_db.py` cover
 extra image fields: the csv check, the import, the catalog keeping them, and the
 pages, filters, sort and export showing them. `test_end_to_end.py` runs the
 whole flow through the real commands. `dashboard_smoke.js` renders every tab without a
@@ -395,7 +468,8 @@ config.py             loads and checks the dataset configs
 rules.py              runs a config: value steps, file name parsing
 routes.py             pages and API
 cli.py                flask imagehub <command>
-ingest.py             sample rows, catalog, upload, VIA import
+ingest.py             sample rows, catalog, upload, VIA import; zips and folders
+draft.py              drafts a dataset config (flask imagehub init)
 values.py             extra image values from a csv (import-values)
 export.py             the export zip
 dashboard.py          builds dashboard.html from dashboard_assets/
