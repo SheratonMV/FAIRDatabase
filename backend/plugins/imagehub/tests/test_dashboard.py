@@ -1,5 +1,6 @@
 """dashboard.py on synthetic data. The page's own logic: dashboard_smoke.js."""
 import base64
+import copy
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import re
 from PIL import Image
 
 from plugins.imagehub import dashboard, export
+from plugins.imagehub.config import Dataset
 from plugins.imagehub.tests import synthetic
 from plugins.imagehub.dashboard import build_dashboard, make_thumbnail
 
@@ -97,6 +99,42 @@ def test_layout_is_in_the_payload():
     assert layout["key"] == ["experiment", "vid", "well"]
     assert layout["words"] == {"group": "experiment", "sample": "well"}
     assert _embedded(build_dashboard(CSV, {}, {}, [], {})[0])["layout"] == {}
+
+
+def test_layout_has_the_time_series_default_and_the_units_of_extra_fields():
+    raw = copy.deepcopy(EXAMPLE.raw)
+    raw["images"]["extra_fields"] = {
+        "disc_area": {"type": "float", "unit": "mm2"}, "lesions": {"type": "int"}}
+    raw["export"]["sections"][0]["columns"] += [
+        {"name": "area", "from": "image.disc_area", "description": "Area"},
+        {"name": "area_large", "from": "image.disc_area", "divide": 100, "description": "Other unit"},
+        {"name": "area_hidden", "from": "image.disc_area", "description": "Excluded"},
+        {"name": "lesions", "from": "image.lesions", "description": "No unit"},
+    ]
+    raw["export"]["exclude"] = ["area_hidden"]
+    raw["dashboard"]["time_series"] = {"default": "area"}
+    layout = export.dashboard_layout(Dataset(raw, "x.yaml"))
+    assert layout["time_series"] == {"default": "area"}
+    assert layout["column_units"] == {"area": "mm2"}
+    assert "column_units" not in export.dashboard_layout(EXAMPLE)
+
+
+def test_layout_has_a_readable_name_per_column():
+    raw = copy.deepcopy(EXAMPLE.raw)
+    raw["images"]["extra_fields"] = {
+        "disc_area": {"type": "float", "label": "Disc area"}, "lesions": {"type": "int"}}
+    raw["export"]["sections"][0]["columns"] += [
+        {"name": "area", "from": "image.disc_area", "description": "Measured elsewhere"},
+        {"name": "lesions", "from": "image.lesions", "description": "Lesions per 1.5 mm. Counted by eye"},
+        {"name": "hidden", "from": "image.lesions", "description": "Excluded"},
+        {"name": "odd", "from": "image.lesions", "description": "(no name)"},
+    ]
+    raw["export"]["exclude"] = ["hidden"]
+    labels = export.dashboard_layout(Dataset(raw, "x.yaml"))["column_labels"]
+    # The label of an extra field, else the description up to its first punctuation mark.
+    assert labels["area"] == "Disc area" and labels["lesions"] == "Lesions per 1.5 mm"
+    assert labels["treatment_norm"] == "Treatment" and labels["concentration"] == "Concentration"
+    assert "hidden" not in labels and "odd" not in labels
 
 
 def test_sheet_text_cannot_end_the_script_block():

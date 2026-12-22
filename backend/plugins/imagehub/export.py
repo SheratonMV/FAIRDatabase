@@ -232,8 +232,41 @@ def dashboard_layout(dataset):
         if key in _PREFERENCE_LISTS else value
         for key, value in dataset.dashboard.items()
     }
+    units = _column_units(dataset)
+    if units:
+        layout["column_units"] = units
+    labels = _column_labels(dataset)
+    if labels:
+        layout["column_labels"] = labels
     group = dataset.dashboard.get("group_label") or contents["group"]
     return {**layout, "words": {"group": group, "sample": contents["sample"]}}
+
+
+def _column_units(dataset):
+    """``{column: unit}`` for exported extra image fields that declare a ``unit``.
+    A column changed by ``steps`` or ``divide`` may hold another unit: left out."""
+    out = {}
+    for _, columns in _columns(dataset):
+        for column in columns:
+            kind, _, field = column.get("from", "").partition(".")
+            unit = dataset.extra_fields.get(field, {}).get("unit") if kind == "image" else None
+            if unit and "steps" not in column and "divide" not in column:
+                out[column["name"]] = unit
+    return out
+
+
+def _column_labels(dataset):
+    """``{column: readable name}``: the ``label`` of an extra image field, else the
+    column's description up to its first punctuation mark."""
+    out = {}
+    for _, columns in _columns(dataset):
+        for column in columns:
+            kind, _, field = column.get("from", "").partition(".")
+            label = dataset.extra_fields.get(field, {}).get("label") if kind == "image" else None
+            label = label or re.split(r"[;:,(]|\.(?=\s|$)", column["description"])[0].strip()
+            if label:
+                out[column["name"]] = label
+    return out
 
 
 _PREFERENCE_LISTS = ("not_measured", "not_grouped", "colour_by", "compare_by", "values")
