@@ -440,7 +440,10 @@ weights' sha256 (short; the full value on hover) and the parameters.
 ### Deleting a run
 
 `DELETE /imagehub/api/runs/<id>` removes the run, the annotations it made and its run
-folder. Hand-made annotations and the model weights stay.
+folder. Hand-made annotations and the model weights stay. While the run is still
+`running` it is refused (409): the tool may still be writing to the folder. Import its
+results first; a run that will not finish is closed by importing a `results.json` with
+status `failed`.
 
 ### Who owns a run
 

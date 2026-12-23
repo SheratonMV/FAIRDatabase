@@ -518,11 +518,19 @@ def delete_export(export_id):
 @login_required(*WRITE_ROLES)
 def delete_run(run_id):
     """Remove a run, the annotations it made and its run folder. The model weights
-    stay in the bucket: other runs may use them."""
+    stay in the bucket: other runs may use them. A running run is refused: the tool may
+    still be writing to its folder."""
     with g.db.cursor() as cur:
         denied = _check_owner(cur, "runs", run_id)
         if denied:
             return denied
+        # Locked, so an import cannot close the run between this check and the delete.
+        cur.execute("SELECT status FROM _fd.imagehub_runs WHERE id = %s FOR UPDATE",
+                    (str(run_id),))
+        if cur.fetchone()[0] == "running":
+            return jsonify({"error": "this run is still running: import its results first, or "
+                                     "close it by importing a results.json with status "
+                                     "'failed'"}), 409
         cur.execute("SELECT count(*) FROM _fd.imagehub_annotations WHERE run_id = %s",
                     (str(run_id),))
         annotations = cur.fetchone()[0]

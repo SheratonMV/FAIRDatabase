@@ -112,7 +112,7 @@ def test_apply_needs_an_admin_or_curator(models):
     assert _find(models) is None
 
 
-@pytest.mark.parametrize("name", ["", "../up", "a b", "-x", "x" * 101, "naïve"])
+@pytest.mark.parametrize("name", ["", "../up", "a b", "-x", "x" * 101, "naïve", "organoid\n"])
 def test_a_name_that_cannot_be_a_key_is_refused(models, name):
     result = models["cli"]("--file", models["path"], "--name", name)
     assert result.exit_code != 0 and "model name" in result.output
@@ -134,7 +134,7 @@ def test_an_empty_file_is_refused(models):
 def test_model_keys_and_sha_checks():
     sha = "0" * 64
     assert runs.model_keys(sha, "m") == (f"models/{sha}_m", f"models/{sha}.json")
-    for bad in ("", "0" * 63, "G" * 64, "A" * 64):
+    for bad in ("", "0" * 63, "G" * 64, "A" * 64, sha + "\n"):
         with pytest.raises(runs.RunError):
             runs.check_sha256(bad)
     runs.check_sha256(sha)

@@ -218,6 +218,8 @@ def _break(results, how, world):  # noqa: F811
         first["metrics"]["iou_threshold"] = 0.75
     elif how == "mask":
         first["mask_sha256"] = "xyz"
+    elif how == "mask_newline":
+        first["mask_sha256"] = "c" * 64 + "\n"
     elif how == "no_version":
         del results["tool_version"]
     elif how == "status":
@@ -239,6 +241,7 @@ def _break(results, how, world):  # noqa: F811
     ("unknown_metric", "unknown keys ['accuracy']"),
     ("iou", "iou_threshold: must be 0.5"),
     ("mask", "mask_sha256: must be a sha256 or null"),
+    ("mask_newline", "mask_sha256: must be a sha256 or null"),
     ("no_version", "tool_version: a done run needs"),
     ("status", "status: must be one of"),
     ("summary", "summary.n_images: must be a whole number"),

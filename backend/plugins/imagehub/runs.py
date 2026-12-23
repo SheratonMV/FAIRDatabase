@@ -42,9 +42,10 @@ MODELS_BUCKET = "imagehub-models"
 MODEL_FORMAT = "imagehub-model/1"
 WEIGHTS_MIME = "application/octet-stream"
 MAX_WEIGHTS_BYTES = 64 * 1024 * 1024  # the bucket's size_limit
-SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# Used with re.fullmatch: "$" with match would let a trailing newline through.
+SHA256 = r"[0-9a-f]{64}"
 # Becomes part of a bucket key and a file name in the run folder.
-MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+MODEL_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
 
 
 class RunError(Exception):
@@ -61,7 +62,7 @@ def model_keys(sha256, name):
 
 
 def check_model_name(name):
-    if not MODEL_NAME.match(name or ""):
+    if not re.fullmatch(MODEL_NAME, name or ""):
         raise RunError(
             f"model name {name!r}: use letters, digits, '.', '_' or '-' (at most 100), "
             "starting with a letter or digit"
@@ -69,7 +70,7 @@ def check_model_name(name):
 
 
 def check_sha256(sha256):
-    if not SHA256.match(sha256 or ""):
+    if not re.fullmatch(SHA256, sha256 or ""):
         raise RunError(f"{sha256!r} is not a sha256 (64 lowercase hex characters)")
 
 
@@ -155,7 +156,7 @@ def add_model(content, name, *, source_url=None, licence=None, actor=None, apply
 RUN_DIR = "uploads/imagehub-runs"
 RUN_FORMAT = "imagehub-run/1"
 MAX_RUN_IMAGES = 500
-TOOL_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,49}$")
+TOOL_NAME = r"[a-z0-9][a-z0-9._-]{0,49}"
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -307,8 +308,9 @@ def start_run(cur, ds, filters, owner_id, sidecar, parameters, *, tool="cellpose
     status is ``would start`` or ``started``.
     """
     run_dir = run_dir or RUN_DIR
-    if not TOOL_NAME.match(tool or ""):
+    if not re.fullmatch(TOOL_NAME, tool or ""):
         raise RunError(f"tool {tool!r}: use lowercase letters, digits, '.', '_' or '-'")
+    check_model_name(sidecar.get("name"))  # from the bucket; a file name in the run folder
     if not isinstance(parameters, dict):
         raise RunError("the parameters must be a JSON object")
     role = actor_role(cur, owner_id)
@@ -504,7 +506,7 @@ def validate_results(results, run):
         if image.get("n_objects") != len(regions):
             problems.append(f"{where}.n_objects: must equal the number of regions ({len(regions)})")
         mask = image.get("mask_sha256")
-        if mask is not None and not (isinstance(mask, str) and SHA256.match(mask)):
+        if mask is not None and not (isinstance(mask, str) and re.fullmatch(SHA256, mask)):
             problems.append(f"{where}.mask_sha256: must be a sha256 or null")
         if "metrics" in image:
             if not with_truth:

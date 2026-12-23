@@ -62,10 +62,21 @@ def test_the_owner_deletes_a_run_with_its_annotations_and_folder(emails):
     assert before["id"] == run_id and before["status"] == "done" and before["annotations"] == 3
 
 
-def test_a_running_run_can_be_deleted_too(emails):
+def test_a_running_run_is_refused_until_it_is_closed(emails):
     folder, manifest = _start(emails)
-    response = _client(emails, "a").delete(f"/imagehub/api/runs/{manifest['run_id']}", json={})
-    assert response.get_json() == {"deleted": manifest["run_id"], "annotations_removed": 0,
+    run_id = manifest["run_id"]
+    client = _client(emails, "a")
+    response = client.delete(f"/imagehub/api/runs/{run_id}", json={})
+    assert response.status_code == 409, response.get_json()
+    assert "still running" in response.get_json()["error"]
+    assert _counts(emails, run_id) == (1, 0, 4) and os.path.exists(folder)
+
+    _write(folder, {"format": "imagehub-results/1", "run_id": run_id, "status": "failed",
+                    "error": "stopped by hand", "images": []})
+    assert _import(emails, folder, "--apply").exit_code == 0
+    response = client.delete(f"/imagehub/api/runs/{run_id}", json={})
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json() == {"deleted": run_id, "annotations_removed": 0,
                                    "folder_removed": True}
     assert not os.path.exists(folder)
 

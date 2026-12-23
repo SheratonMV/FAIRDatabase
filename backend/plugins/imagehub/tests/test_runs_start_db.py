@@ -277,6 +277,23 @@ def test_an_unknown_model_is_refused(world, model, message):
     assert world["runs"]() == []
 
 
+@pytest.mark.parametrize("tool", ["Cellpose", "../up", "cellpose\n"])
+def test_a_tool_name_that_is_not_plain_is_refused(world, tool):
+    result = world["cli"]("--tool", tool, "--apply")
+    assert result.exit_code != 0 and "use lowercase letters" in result.output
+    assert world["runs"]() == []
+
+
+@pytest.mark.parametrize("name", ["../up", "organoid\n", None])
+def test_a_sidecar_with_an_unsafe_name_is_refused(world, monkeypatch, name):
+    with world["app"].app_context():
+        sidecar = runs.find_model(world["sha"])
+    monkeypatch.setattr(runs, "find_model", lambda sha256: {**sidecar, "name": name})
+    result = world["cli"]("--apply")
+    assert result.exit_code != 0 and "model name" in result.output, result.output
+    assert world["runs"]() == [] and not os.path.exists(runs.RUN_DIR)
+
+
 @pytest.mark.parametrize("content", ["[1, 2]", "not json"])
 def test_parameters_must_be_a_json_object(world, content):
     world["params"].write_text(content)
