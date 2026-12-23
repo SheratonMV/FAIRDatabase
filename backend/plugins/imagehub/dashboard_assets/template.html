@@ -61,6 +61,7 @@ main { padding: 20px 24px 60px; max-width: 1500px; margin: 0 auto; }
 svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
 svg.chart text { fill: var(--ink2); font-size: 11px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 svg.chart text.mut { fill: var(--muted); }
+svg.chart .faint { opacity: .22; }
 svg.chart [data-tip]:hover { opacity: .8; }
 svg.chart [data-key] { cursor: pointer; }
 table.t { border-collapse: collapse; width: 100%; font-size: 12.5px; margin-top: 8px; font-variant-numeric: tabular-nums; }
@@ -147,6 +148,7 @@ function layoutOf(raw) {
   return {
     raw: l, title: l.title || "Imaging dashboard", group: l.group || "", key: l.key || [],
     label: l.label || "", time: time[0] || "", timeAlso: time.slice(1), channel: l.channel || [],
+    timeDefault: (l.time_series || {}).default || "", columnUnits: l.column_units || {}, columnLabels: l.column_labels || {},
     units: l.units || {}, caption: l.caption || {}, expected: l.expected || [],
     notMeasured: new Set([...BUILTIN_NOT_MEASURED, ...(l.not_measured || [])]),
     notGrouped: new Set([...BUILTIN_NOT_GROUPED, ...(l.not_grouped || [])]),
@@ -167,11 +169,11 @@ const withUnit = (row, column) => {
 };
 const unitColumns = () => Object.keys(L().units).filter(has);
 const tabLabel = ([key, label]) => (S.data && L().tabs[key]) || label;
-// A tab with nothing to show is left out: Time series without a time column, and
-// Annotation status without a region count in any row.
+// A tab with nothing to show is left out: Time series without a time column or without
+// a numeric column to plot, and Annotation status without a region count in any row.
 const tabShown = ([key]) => {
   const d = S.data;
-  if (key === "time") return Boolean(L().time) && has(L().time) && d.rows.some(r => r[L().time] !== "");
+  if (key === "time") return timeColumns().length > 0;
   if (key === "annot") return d.regionColumns.some(c => d.rows.some(r => r[c] !== ""));
   return true;
 };
@@ -305,25 +307,30 @@ function dodgeLabels(ys, gap, lo, hi) {
   return out;
 }
 
+// Each series: its median line, and its sample rows as faint lines behind all medians.
 function lineChart(series, xLabel, yLabel) {
-  const W = 900, H = 460, all = series.flatMap(s => s.points), labelled = series.length <= 4;
+  const W = 900, H = 460, all = series.flatMap(s => [...s.points, ...s.samples.flatMap(r => r.points)]), labelled = series.length <= 4;
   const box = { l: 70, r: W - (labelled && series.length > 1 ? 130 : 20), t: 12, b: H - 52 };
-  const xt = ticks(Math.min(...all.map(p => p.x)), Math.max(...all.map(p => p.x)));
-  const yt = ticks(Math.min(...all.map(p => p.y)), Math.max(...all.map(p => p.y)));
+  // Not Math.min(...all): a large export has more points than a call takes arguments.
+  const range = f => all.reduce(([lo, hi], p) => [Math.min(lo, f(p)), Math.max(hi, f(p))], [Infinity, -Infinity]);
+  const xt = ticks(...range(p => p.x)), yt = ticks(...range(p => p.y));
   const x = scale([xt[0], xt[xt.length - 1]], [box.l, box.r]), y = scale([yt[0], yt[yt.length - 1]], [box.b, box.t]);
+  const line = points => points.map((p, j) => `${j ? "L" : "M"}${x(p.x)} ${y(p.y)}`).join(" ");
+  const behind = series.flatMap(s => s.samples.map(r => (r.points.length > 1
+    ? `<path class="faint" d="${line(r.points)}" fill="none" stroke="${s.colour}" stroke-width="1.5" stroke-linejoin="round" data-tip="${esc(r.tip)}"/>`
+    : `<circle class="faint" cx="${x(r.points[0].x)}" cy="${y(r.points[0].y)}" r="3" fill="${s.colour}" data-tip="${esc(r.tip)}"/>`))).join("");
   const ends = series.map(s => s.points[s.points.length - 1]);
   // Text is 11 units high: 18 apart leaves clear space, also when lines end at one value.
   const labelYs = dodgeLabels(ends.map(p => y(p.y)), LABEL_GAP, box.t + 4, box.b);
   const marks = series.map((s, i) => {
-    const d = s.points.map((p, j) => `${j ? "L" : "M"}${x(p.x)} ${y(p.y)}`).join(" ");
     const name = s.name.length > 20 ? `${s.name.slice(0, 19)}…` : s.name;
     // Labels sit in a column on the right; a thin line leads to where the series ends.
     const label = labelled && series.length > 1
       ? `<path d="M${x(ends[i].x) + 7} ${y(ends[i].y)}L${box.r + 6} ${labelYs[i]}" fill="none" stroke="var(--axis)"/><text x="${box.r + 9}" y="${labelYs[i] + 4}" data-tip="${esc(s.name)}">${esc(name)}</text>`
       : "";
-    return `<path d="${d}" fill="none" stroke="${s.colour}" stroke-width="2" stroke-linejoin="round"/>${s.points.map(p => dot(x(p.x), y(p.y), s.colour, p.tip)).join("")}${label}`;
+    return `<path d="${line(s.points)}" fill="none" stroke="${s.colour}" stroke-width="2" stroke-linejoin="round"/>${s.points.map(p => dot(x(p.x), y(p.y), s.colour, p.tip)).join("")}${label}`;
   }).join("");
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(yLabel)} over ${esc(xLabel)}">${frame(xt, yt, x, y, box, xLabel, yLabel)}${marks}</svg>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(yLabel)} over ${esc(xLabel)}">${frame(xt, yt, x, y, box, xLabel, yLabel)}${behind}${marks}</svg>`;
 }
 
 function stripChart(groups, yLabel, xLabel) {
@@ -364,8 +371,7 @@ function defaultRegionColumn() {
   if (L().annotator && annotators.includes(preferred)) return preferred;
   return annotators[0] || S.data.regionColumns[0] || "";
 }
-const REGIONS_NOTE = "regions_total adds annotators together, so a cluster marked by two annotators counts twice.";
-const regionsNote = () => (has("regions_total") ? `<div class="note">${REGIONS_NOTE}</div>` : "");
+const regionsNote = (name = "regions_total") => (has("regions_total") ? `<div class="note">${esc(name)} adds annotators together, so a cluster marked by two annotators counts twice.</div>` : "");
 
 // ── Images ───────────────────────────────────────────────────────────────────
 const imageKey = row => row.image_file || row.original_name || "";
@@ -476,39 +482,95 @@ function renderImages() {
   ${cards.length > MAX_THUMBS ? `<div class="note">First ${MAX_THUMBS} of ${cards.length} ${esc(sample(2))}.</div>` : ""}</section>`;
 }
 
+// What the time series can plot: numeric columns with a value at a known time, so a
+// choice never gives an empty chart. Region counts are included, the times are not.
+function timeColumns() {
+  const d = S.data, time = L().time, times = [time, ...L().timeAlso];
+  if (!time || !has(time)) return [];
+  const timed = d.rows.filter(r => num(r[time]) !== null);
+  return d.numeric.filter(c => !times.includes(c) && timed.some(r => num(r[c]) !== null));
+}
+// Whether a column changes within any sample row over time. A value of the sheet, such as
+// a dose, is repeated on every image of its sample row and gives only flat lines.
+const changesOverTime = column => S.data.wells.some(w => {
+  const rows = w.rows.filter(r => num(r[L().time]) !== null && num(r[column]) !== null);
+  return new Set(rows.map(r => num(r[L().time]))).size > 1 && new Set(rows.map(r => num(r[column]))).size > 1;
+});
+// The config's choice, else a region count, else the first column that changes over time.
+const defaultTimeColumn = pool => [L().timeDefault, defaultRegionColumn(), ...S.data.regionColumns].find(c => pool.includes(c))
+  || pool.find(changesOverTime) || pool[0] || "";
+// A column's readable name: the config's label or description, else the name itself. Two
+// columns with one readable name keep their own name behind it.
+function columnLabel(column) {
+  const plain = c => {
+    if (c === "regions_total") return "Regions (all annotators)";
+    if (S.data.regionColumns.includes(c)) return `Regions (annotator ${c.slice("regions_".length)})`;
+    return L().columnLabels[c] || c;
+  };
+  const label = plain(column);
+  return label !== column && S.data.columns.some(c => c !== column && plain(c) === label) ? `${label} [${column}]` : label;
+}
+const labelOptions = (columns, none) => columnOptions(columns, none).map(([c, text]) => [c, c ? columnLabel(c) : text]);
+// The units of a column in these rows: its own fixed unit, or those in its unit column.
+function unitsOf(column, rows) {
+  if (L().columnUnits[column]) return [L().columnUnits[column]];
+  const unit = L().units[column];
+  return unit ? [...new Set(rows.map(r => r[unit]).filter(v => v))] : [];
+}
+
 function renderTime() {
-  const d = S.data;
-  const counted = !d.regionColumns.length;
-  const y = counted ? "" : ui("timeY", defaultRegionColumn());
+  const d = S.data, time = L().time, pool = timeColumns();
+  const y = ui("timeY", defaultTimeColumn(pool)), isRegions = d.regionColumns.includes(y);
   const group = ui("timeGroup", firstOf(L().colourBy, d.categorical));
-  const head = `<div class="intro"><h2>${esc(tabLabel(TABS[2]))}</h2><p>${counted ? `This file has no value measured on the images, so this shows images per ${esc(sample())} over time.` : "Median per condition and time, of a value measured on the images. Only annotated images have one."}</p></div>`;
-  if (!L().time) return `${head}<section class="card">${missingColumn("This dataset has no time column.")}</section>`;
-  if (!has(L().time)) return `${head}<section class="card">${missingColumn(`Column ${L().time} is not in this file.`)}</section>`;
-  const buckets = new Map();
+  const head = `<div class="intro"><h2>${esc(tabLabel(TABS[2]))}</h2><p>Median per condition and time, with every ${esc(sample())} as a faint line behind it.${isRegions ? " Only annotated images have a region count." : ""}</p></div>`;
+  if (!time) return `${head}<section class="card">${missingColumn("This dataset has no time column.")}</section>`;
+  if (!has(time)) return `${head}<section class="card">${missingColumn(`Column ${time} is not in this file.`)}</section>`;
+  if (!y) return `${head}<section class="card">${missingColumn("This file has no numeric column to plot over time.")}</section>`;
+  // Condition -> sample row -> time -> the values of its images at that time.
+  const conditions = new Map(), plotted = [];
+  let skipped = 0;
   d.rows.forEach(r => {
-    const minutes = num(r[L().time]);
+    const minutes = num(r[time]), value = num(r[y]);
     if (minutes === null) return;
-    const value = counted ? 1 : num(r[y]);
-    if (value === null) return;
+    if (value === null) { if (r[y] !== "") skipped++; return; }
+    plotted.push(r);
     const name = group ? nameOf(group, r[group]) : "All";
-    const key = `${name}|${minutes}`;
-    if (!buckets.has(key)) buckets.set(key, { name, minutes, values: [], raw: r[group] || "", wells: new Set() });
-    const b = buckets.get(key); b.values.push(value); b.wells.add(r.__key);
+    if (!conditions.has(name)) conditions.set(name, new Map());
+    const rows = conditions.get(name);
+    if (!rows.has(r.__key)) rows.set(r.__key, { name: wellName({ key: r.__key, rows: [r] }), times: new Map() });
+    const times = rows.get(r.__key).times;
+    if (!times.has(minutes)) times.set(minutes, []);
+    times.get(minutes).push(value);
   });
-  const series = new Map();
-  buckets.forEach(b => {
-    if (!series.has(b.name)) series.set(b.name, { name: b.name, colour: group ? (b.name === "Other" || b.name === "(empty)" ? "var(--other)" : colourOf(group, b.name)) : "var(--s1)", points: [] });
-    const value = counted ? b.values.length / b.wells.size : median(b.values);
-    series.get(b.name).points.push({ x: b.minutes / 1440, y: value, tip: `${b.name}\nday ${fmt(b.minutes / 1440)}\n${counted ? `images per ${sample()}` : y}: ${fmt(value)}\n${b.values.length} images, ${b.wells.size} ${sample(b.wells.size)}` });
+  const units = unitsOf(y, plotted);
+  const yName = columnLabel(y), groupName = group ? columnLabel(group) : "All";
+  // The unit once, also when the name already ends with it ("Disc area in mm2").
+  const yLabel = units.length === 1 && !yName.split(/[\s()[\]]+/).includes(units[0]) ? `${yName} (${units[0]})` : yName;
+  const list = [...conditions].map(([name, rows]) => {
+    const atTime = new Map();
+    const samples = [...rows.values()].map(s => ({
+      tip: group ? `${s.name}\n${name}` : s.name,
+      points: [...s.times].sort((a, b) => a[0] - b[0]).map(([minutes, values]) => {
+        // One value per sample row, so one with more images does not weigh more.
+        const mean = values.reduce((p, q) => p + q, 0) / values.length;
+        if (!atTime.has(minutes)) atTime.set(minutes, { values: [], images: 0 });
+        atTime.get(minutes).values.push(mean); atTime.get(minutes).images += values.length;
+        return { x: minutes / 1440, y: mean };
+      }),
+    }));
+    const points = [...atTime].sort((a, b) => a[0] - b[0]).map(([minutes, at]) => {
+      const value = median(at.values), n = at.values.length;
+      return { x: minutes / 1440, y: value, n, tip: `${name}\nday ${fmt(minutes / 1440)}\nmedian ${yLabel}: ${fmt(value)}\n${at.images} ${at.images === 1 ? "image" : "images"}, ${n} ${sample(n)}` };
+    });
+    return { name, colour: !group ? "var(--s1)" : name === "Other" || name === "(empty)" ? "var(--other)" : colourOf(group, name), points, samples };
   });
-  const list = [...series.values()];
-  list.forEach(s => s.points.sort((a, b) => a.x - b.x));
-  const yLabel = counted ? `Images per ${sample()}` : y;
-  const controls = `<div class="controls">${counted ? "" : select("timeY", "Y", columnOptions(d.regionColumns), y)}${select("timeGroup", "Colour", columnOptions(d.categorical, "None"), group)}</div>`;
+  const controls = `<div class="controls">${select("timeY", "Value", labelOptions(pool), y)}${select("timeGroup", "Colour", labelOptions(d.categorical, "None"), group)}</div>`;
   if (!list.length) return `${head}<section class="card">${controls}${missingColumn("No values to plot.")}</section>`;
-  return `${head}<section class="card"><h3>${esc(yLabel)} over time</h3><div class="sub">X axis in days. Hover a point for its counts.</div>${controls}${regionsNote()}
-    ${list.length > 1 ? legend(group, d.rows.map(r => r[group]).filter(v => series.has(nameOf(group, v)))) : ""}${lineChart(list, "Day", yLabel)}
-    ${dataTable([group || "All", "Day", yLabel], list.flatMap(s => s.points.map(p => [s.name, fmt(p.x), fmt(p.y)])))}</section>`;
+  return `${head}<section class="card"><h3>${esc(yLabel)} over time</h3><div class="sub">X axis in days. Hover a point for its counts, or a faint line for its ${esc(sample())}.</div>${controls}${isRegions ? regionsNote(columnLabel("regions_total")) : ""}
+    ${units.length > 1 ? `<div class="warn">${esc(yName)} has several units here (${esc(units.join(", "))}), so its values are not comparable.</div>` : ""}
+    ${list.length > 1 ? legend(group, plotted.map(r => r[group])) : ""}${lineChart(list, "Day", yLabel)}
+    ${skipped ? `<div class="warn">${skipped} ${skipped === 1 ? "image" : "images"} left out: the value is not a number.</div>` : ""}
+    ${dataTable([groupName, "Day", `Median ${yLabel}`, capital(sample(2))], list.flatMap(s => s.points.map(p => [s.name, fmt(p.x), fmt(p.y), p.n])))}</section>`;
 }
 
 function renderFlow() {

@@ -14,7 +14,7 @@ Columns in metadata.csv, in file order
 Identifiers
   image_file: Path of the image in this zip; empty if it is listed in MISSING.txt
   original_name: File name as on the disk
-  experiment: Experiment name from the metadata workbook, or else the folder name
+  experiment: Experiment, named as in the metadata workbook, or else as the folder
   vid: Video ID. For match_status 'inferred', taken from the experiment
   well: Plate position
   field: Field number from the file name
@@ -22,10 +22,10 @@ Identifiers
 Time and image
   timepoint_minutes: Elapsed time from the file name, in minutes
   day: timepoint_minutes / 1440
-  channel: Prefix in the file name (BF, Brightfield, PC, Phase), or else the file type
-  channel_norm: channel with one name per channel: Brightfield is BF, Phase is PC
-  variant: Suffix in the file name, for example masks
-  match_status: matched, inferred (VID taken from the experiment), unmatched or ambiguous
+  channel: Channel, by the prefix in the file name (BF, Brightfield, PC, Phase), or else the file type
+  channel_norm: Normalised channel: Brightfield is BF, Phase is PC
+  variant: Variant, by the suffix in the file name, for example masks
+  match_status: Match status, one of matched, inferred (VID taken from the experiment), unmatched or ambiguous
 
 Annotations
   regions_AA: Number of regions from annotator AA; 0 means annotated, no regions found; empty means not annotated by them
@@ -34,11 +34,11 @@ Annotations
 
 Treatment
   treatment_raw: Treatment as written in the workbook
-  treatment_norm: Normalised treatment; combinations separated by ';'. ABT-199 is written as venetoclax
-  concentration: As written in the workbook; combinations follow the treatment order
+  treatment_norm: Treatment, normalised; combinations separated by ';'. ABT-199 is written as venetoclax
+  concentration: Concentration, as written in the workbook; combinations follow the treatment order
   concentration_unit: Unit of the concentration; differs between sheets. Empty without a concentration
   stimulation: Stimulation as written in the workbook
-  stimulation_norm: Normalised stimulation; combinations separated by ';'
+  stimulation_norm: Stimulation, normalised; combinations separated by ';'
   tissue: Tissue
 
 Sheet-specific columns follow, as written in the workbooks. Sheets differ, so many

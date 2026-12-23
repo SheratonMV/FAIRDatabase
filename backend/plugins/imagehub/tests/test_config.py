@@ -112,6 +112,12 @@ def test_unknown_keys_are_refused_with_their_place():
     (lambda r: r["dashboard"]["sample_fields"].update(vid="image.vid"), "must be one of: group, sample"),
     (lambda r: r["dashboard"]["tabs"].update(extra="X"), "unknown key(s) extra"),
     (lambda r: r["dashboard"].update(colour="x"), "unknown key(s) colour"),
+    (lambda r: r["dashboard"].update(time_series="regions_AA"), "dashboard.time_series: must be a mapping"),
+    (lambda r: r["dashboard"].update(time_series={"first": "well"}), "unknown key(s) first"),
+    (lambda r: r["dashboard"].update(time_series={"default": "nope"}), "dashboard.time_series.default: no column 'nope'"),
+    (lambda r: r["dashboard"].update(time_series={"default": ["concentration"]}), "dashboard.time_series.default"),
+    (lambda r: r["dashboard"].update(time_series={"default": "day"}), "is in dashboard.time"),
+    (lambda r: r["dashboard"].update(time_series={"default": "field"}), "is in dashboard.not_measured"),
     (lambda r: r.pop("export"), "dashboard: needs export"),
 ])
 def test_bad_values_are_refused(change, part):
@@ -271,3 +277,15 @@ def test_a_caption_title_is_a_column_or_a_pattern_of_columns():
         raw = _example()
         raw["dashboard"]["caption"] = {"title": title}
         assert Dataset(raw, "x.yaml").dashboard["caption"]["title"] == title
+
+
+def test_the_time_series_default_is_an_exported_column():
+    raw = _example()
+    raw["images"]["extra_fields"] = {"disc_area": {"type": "float"}}
+    raw["dashboard"]["time_series"] = {"default": "disc_area"}
+    assert "no column 'disc_area' in export.sections" in _error(raw)
+    raw["export"]["sections"][0]["columns"].append(
+        {"name": "disc_area", "from": "image.disc_area", "description": "Area"})
+    assert Dataset(raw, "x.yaml").dashboard["time_series"] == {"default": "disc_area"}
+    raw["export"]["exclude"] = ["Disc_Area"]
+    assert "is in export.exclude" in _error(raw)
