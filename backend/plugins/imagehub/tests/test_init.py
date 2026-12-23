@@ -268,6 +268,7 @@ def test_upper_case_extensions_set_ignore_case(tmp_path):
 
 @pytest.mark.parametrize("args, message", [
     (("Bad-Id", "plate.zip", "samples.xlsx"), "an id is 1-40 characters"),
+    (("plate\n", "plate.zip", "samples.xlsx"), "an id is 1-40 characters"),
     (("plate", "nothere.zip", "samples.xlsx"), "nothere.zip: not found"),
     (("plate", "samples.xlsx", "samples.xlsx"), "give a folder or a .zip"),
     (("plate", "plate.zip", "plate.zip"), "give an .xlsx or .csv"),

@@ -589,7 +589,7 @@ def _export_sections(columns, pattern):
 def build_draft(dataset_id, images_path, sheet_path, disk_root, sheet_name=None):
     """Read the sheet and the image names and return a checked Draft. Raises
     DraftError for input it cannot use."""
-    if not re.match(r"^[a-z][a-z0-9_]{0,39}$", dataset_id or ""):
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", dataset_id or ""):
         raise DraftError(f"{dataset_id!r}: an id is 1-40 characters: a lower-case letter, "
                          "then letters, digits or _")
     images_full, images_rel = resolve(images_path, disk_root)

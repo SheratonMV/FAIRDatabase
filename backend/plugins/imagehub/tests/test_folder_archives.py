@@ -137,3 +137,14 @@ def test_folder_archive_lists_like_a_zip(tmp_path):
     with FolderArchive(str(tmp_path)) as archive:
         assert [(m.filename, m.file_size) for m in archive.infolist()] == [("one.png", 1), ("b/two.png", 2)]
         assert archive.namelist() == ["one.png", "b/two.png"]
+
+
+def test_folder_archive_skips_broken_links_and_links_out_of_the_folder(tmp_path):
+    folder = tmp_path / "leaves"
+    folder.mkdir()
+    (folder / "one.png").write_bytes(b"1")
+    (tmp_path / "secret.txt").write_text("not yours")
+    os.symlink(tmp_path / "gone.png", folder / "broken.png")
+    os.symlink(tmp_path / "secret.txt", folder / "out.png")
+    with FolderArchive(str(folder)) as archive:
+        assert archive.namelist() == ["one.png"]

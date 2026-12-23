@@ -88,7 +88,13 @@ class FolderArchive:
             for name in sorted(files):
                 full = os.path.join(directory, name)
                 member = os.path.relpath(full, self.path).replace(os.sep, "/")
-                out.append(_Member(member, os.path.getsize(full)))
+                # List only what read() can open: a broken link, or a link to a
+                # file outside the folder, is left out instead of stopping the scan.
+                try:
+                    size = os.path.getsize(self._path(member))
+                except (KeyError, OSError):
+                    continue
+                out.append(_Member(member, size))
         return out
 
     def namelist(self):
