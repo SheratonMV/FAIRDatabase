@@ -38,10 +38,20 @@
         <input class="form-check-input" type="checkbox" checked id="overlay-{{ overlay.index }}" data-toggle-overlay="{{ overlay.index }}">
         <label class="form-check-label" for="overlay-{{ overlay.index }}">
           <span style="display: inline-block; width: .8em; height: .8em; background: {{ overlay.colour }};"></span>
-          {{ overlay.label }}: {{ overlay.shapes|length }} regions
+          {% set n = overlay.shapes|length %}{{ overlay.label }}: {{ n }} region{{ "" if n == 1 else "s" }}
           {% if overlay.not_drawn %}({{ overlay.not_drawn }} could not be drawn){% endif %}
         </label>
-        <div class="small text-muted">{{ overlay.source_file }}</div>
+        {% if overlay.run %}
+          {% set run = overlay.run %}
+          <div class="small text-muted" data-run="{{ run.id }}">
+            Run {{ run.id[:8] }}: {{ run.tool }}{% if run.tool_version %} ({{ run.tool_version }}){% endif %}, {{ run.status }}<br>
+            Model {{ run.model_name or "unnamed" }}{% if run.weights_sha256 %}, sha256 <code title="{{ run.weights_sha256 }}">{{ run.weights_sha256[:12] }}</code>{% endif %}<br>
+            Parameters:
+            {% for name, value in (run.parameters or {})|dictsort %}<code>{{ name }}={{ value|tojson }}</code>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}
+          </div>
+        {% else %}
+          <div class="small text-muted">{{ overlay.source_file }}</div>
+        {% endif %}
       </div>
     {% else %}
       <p class="text-muted mt-2">No annotations.</p>

@@ -4,6 +4,7 @@ Commands get their connection the way a request does, so audit rows land in
 ``g.db`` and join the transaction of the change they record.
 """
 import collections
+import json
 import os
 
 import click
@@ -37,6 +38,7 @@ from .ingest import (
     write_wells,
 )
 from .rules import apply_steps
+from . import runs
 from . import values as extra_values
 
 REPORT_DIR = "uploads/imagehub-reports"
@@ -481,6 +483,185 @@ def register(routes):
         else:
             click.echo("\nNothing saved. Add --write to save the draft to "
                        f"datasets/local/{dataset_id}.yaml.")
+
+    @routes.cli.command("add-model")
+    @click.option("--file", "path", required=True, type=click.Path(exists=True, dir_okay=False),
+                  help="The weight file, as the server sees it (e.g. under uploads/).")
+    @click.option("--name", required=True,
+                  help="Short name, e.g. cellpose_organoid; part of the bucket key.")
+    @click.option("--source-url", help="Where the weights come from.")
+    @click.option("--licence", help="The licence of the weights, as stated by the source.")
+    @click.option("--as", "email", help="Admin or curator email; needed with --apply.")
+    @click.option("--apply", is_flag=True,
+                  help="Upload to the bucket. Without it nothing is written.")
+    def add_model(path, name, source_url, licence, email, apply):
+        """Put model weights in the bucket imagehub-models, by sha256.
+
+        Weights already there (same sha256) are not uploaded again, under any
+        name. Prints the sha256: run-start takes it as --model.
+        """
+        if apply and not email:
+            raise click.UsageError("--apply needs --as <email>")
+        with open(path, "rb") as fh:
+            content = fh.read()
+        with current_app.test_request_context("/"):
+            current_app.preprocess_request()
+            with g.db.cursor() as cur:
+                owner = actor_id(cur, email) if email else None
+                try:
+                    result = runs.add_model(content, name, source_url=source_url,
+                                            licence=licence, actor=owner, apply=apply)
+                except runs.RunError as exc:
+                    raise click.ClickException(str(exc))
+                if result["status"] == "added":
+                    record("imagehub_models", actor=owner, action="add", after={
+                        k: result[k] for k in ("sha256", "name", "weights_path", "size_bytes")
+                    })
+            g.db.commit()
+        click.echo(f"{result['status']} | {result['name']} | {result['size_bytes']} bytes")
+        click.echo(f"weights: {result['weights_path']}")
+        click.echo(f"sha256: {result['sha256']}")
+        if result["status"] == "would add":
+            click.echo("DRY RUN: nothing uploaded.")
+
+    @routes.cli.command("run-start", context_settings={
+        "ignore_unknown_options": True, "allow_extra_args": True,
+    })
+    @dataset_option
+    @click.option("--as", "email", required=True, help="Admin or curator email: the run's owner.")
+    @click.option("--model", "sha256", required=True, help="sha256 of weights from add-model.")
+    @click.option("--params", "params_path", required=True,
+                  type=click.Path(exists=True, dir_okay=False),
+                  help="JSON file with the tool's parameters (an object).")
+    @click.option("--tool", default="cellpose", show_default=True)
+    @click.option("--ground-truth", "ground_truth_label", metavar="ANNOTATOR",
+                  help="Put this annotator's regions in the manifest, per image.")
+    @click.option("--min-regions", "min_regions", help="At least this many regions from one annotator.")
+    @click.option("--annotated", is_flag=True)
+    @click.option("--in-bucket", "in_bucket", is_flag=True)
+    @click.option("--max-images", default=runs.MAX_RUN_IMAGES, show_default=True)
+    @click.option("--list-filters", is_flag=True, help="Show the dataset's filters and stop.")
+    @click.option("--apply", is_flag=True,
+                  help="Record the run and write its folder. Without it nothing is written.")
+    @click.pass_context
+    def run_start(ctx, dataset_id, email, sha256, params_path, tool, ground_truth_label,
+                  max_images, list_filters, apply, **builtin):
+        """Start an analysis run on a selection: the same filters as export.
+
+        Writes uploads/imagehub-runs/<run id>/ with manifest.json and a copy of
+        the weights, for a tool outside FAIRDatabase to run on. Images that are
+        not on the disk are skipped with a warning. A run with the same model,
+        parameters and images is refused while it is still running.
+        """
+        ds = _dataset(dataset_id)
+        params = filter_params(ds)
+        if list_filters:
+            for param, label in params.items():
+                click.echo(f"--{param.replace('_', '-')} | {label}")
+            return
+        filters = {k: ("1" if v is True else v) for k, v in builtin.items() if v}
+        filters.update(_parse_filters(ctx.args, params))
+        try:
+            with open(params_path, encoding="utf-8") as fh:
+                parameters = json.load(fh)
+        except ValueError as exc:
+            raise click.ClickException(f"{params_path} is not JSON: {exc}")
+        with current_app.test_request_context("/"):
+            current_app.preprocess_request()
+            try:
+                with g.db.cursor() as cur:
+                    owner = actor_id(cur, email)
+                    sidecar = runs.find_model(sha256)
+                    if sidecar is None:
+                        raise runs.RunError(f"no model with sha256 {sha256}: add it with add-model")
+                    result = runs.start_run(
+                        cur, ds, filters, owner, sidecar, parameters, tool=tool,
+                        ground_truth_label=ground_truth_label, max_images=max_images,
+                        apply=apply,
+                    )
+                    if apply:
+                        record("imagehub_runs", actor=owner, action="start", after={
+                            "id": result["run_id"], "dataset": ds.id, "tool": tool,
+                            "weights_sha256": sha256, "n_images": len(result["image_ids"]),
+                        })
+            except runs.RunError as exc:
+                g.db.rollback()
+                raise click.ClickException(str(exc))
+            g.db.commit()
+        for skipped in result["skipped"]:
+            click.echo(f"skipped | {skipped['original_name']} | {skipped['reason']}")
+        click.echo(f"{result['status']} | {count(len(result['image_ids']), 'image')} | "
+                   f"{len(result['skipped'])} skipped | model {sidecar['name']} {sha256[:12]}")
+        if apply:
+            click.echo(f"run: {result['run_id']}")
+            click.echo(f"folder: {result['folder']}")
+        else:
+            if result.get("duplicate_of"):
+                click.echo(f"note: run {result['duplicate_of']} with this model, these "
+                           "parameters and these images is still running; --apply will refuse.")
+            click.echo("DRY RUN: nothing written.")
+
+    @routes.cli.command("run-import")
+    @click.argument("folder", type=click.Path(exists=True, file_okay=False))
+    @click.option("--as", "email", required=True,
+                  help="The run's owner, or an admin.")
+    @click.option("--apply", is_flag=True,
+                  help="Write the annotations and close the run. Without it nothing is written.")
+    def run_import(folder, email, apply):
+        """Read FOLDER/results.json of a run and close the run.
+
+        Every image must belong to the run, and the file must follow the format
+        imagehub-results/1 (see the README); otherwise nothing is written. The
+        regions become annotations labelled run-<first 8 of the run id>, owned by
+        the run's owner. A closed run is left as it is.
+        """
+        with current_app.test_request_context("/"):
+            current_app.preprocess_request()
+            try:
+                with g.db.cursor() as cur:
+                    actor = actor_id(cur, email)
+                    result = runs.import_results(cur, folder, actor, apply=apply)
+                    names = {}
+                    if result["rows"]:
+                        cur.execute(
+                            "SELECT id, original_name FROM _fd.imagehub_images "
+                            "WHERE id = ANY(%s::uuid[])", ([r[0] for r in result["rows"]],))
+                        names = {str(i): n for i, n in cur.fetchall()}
+                    if result["status"] == "imported":
+                        record("imagehub_runs", actor=actor, action="import", after={
+                            "id": result["run"]["id"], "status": result["run_status"],
+                            **collections.Counter(r[2] for r in result["rows"]),
+                        })
+            except runs.RunError as exc:
+                g.db.rollback()
+                raise click.ClickException(str(exc))
+            g.db.commit()
+        run = result["run"]
+        if result["status"] == "closed already":
+            click.echo(f"run {run['id']} is {run['status']} already "
+                       f"(closed {run['finished_at']:%Y-%m-%d %H:%M}); nothing to do.")
+            return
+        per_image = result["metrics"]["images"]
+        for image_id, n_objects, status in result["rows"]:
+            scores = (per_image[image_id].get("metrics") or {})
+            f1 = f" | f1 {scores['f1']:.3f}" if "f1" in scores else ""
+            click.echo(f"{status} | {names.get(image_id, image_id)} | "
+                       f"{count(n_objects, 'object')}{f1}")
+        for image_id in result["missing"]:
+            click.echo(f"no result | {image_id}")
+        summary = result["metrics"].get("summary")
+        if summary:
+            click.echo("summary | " + ", ".join(f"{k} {v}" for k, v in summary.items()))
+        label = runs.run_label(run["id"])
+        click.echo(f"{result['status']} | run {run['id']} | {result['run_status']} | "
+                   f"{count(len(result['rows']), 'image')} | label {label}")
+        if not apply:
+            click.echo("DRY RUN: nothing written.")
+
+
+def count(n, word):
+    """``1 image``, ``2 images``, ``0 images``."""
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
 def filter_params(ds):

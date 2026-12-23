@@ -15,6 +15,7 @@ from kernel.storage import signed_url
 
 from . import cli as _cli
 from . import config
+from . import runs
 from .export import MAX_IMAGES_REQUEST, ExportError, build_export, export_path
 from .helpers import (
     PAGE_SIZE,
@@ -110,16 +111,24 @@ def _load_image(cur, image_id):
     image = dict(zip(_IMAGE_COLUMNS, row))
     image["id"] = str(image["id"])
     image["well_id"] = str(image["well_id"]) if image["well_id"] else None
+    # An annotation a run made carries that run: tool, model and parameters.
     cur.execute(
-        "SELECT id, annotator_label, source, regions, source_file "
-        "FROM _fd.imagehub_annotations WHERE image_id = %s "
-        "ORDER BY annotator_label, source_file",
+        "SELECT a.id, a.annotator_label, a.source, a.regions, a.source_file, a.run_id, "
+        "r.tool, r.tool_version, r.model_name, r.weights_sha256, r.parameters, r.status "
+        "FROM _fd.imagehub_annotations a LEFT JOIN _fd.imagehub_runs r ON r.id = a.run_id "
+        "WHERE a.image_id = %s ORDER BY a.annotator_label, a.source_file",
         (str(image_id),),
     )
     columns = [d[0] for d in cur.description]
-    image["annotations"] = [dict(zip(columns, r)) for r in cur.fetchall()]
-    for annotation in image["annotations"]:
+    run_columns = ("tool", "tool_version", "model_name", "weights_sha256", "parameters", "status")
+    image["annotations"] = []
+    for row in cur.fetchall():
+        annotation = dict(zip(columns, row))
+        run = {k: annotation.pop(k) for k in run_columns}
         annotation["id"] = str(annotation["id"])
+        annotation["run_id"] = str(annotation["run_id"]) if annotation["run_id"] else None
+        annotation["run"] = {"id": annotation["run_id"], **run} if annotation["run_id"] else None
+        image["annotations"].append(annotation)
     return image
 
 
@@ -278,6 +287,7 @@ def image_page(image_id):
             "index": index,
             "label": annotation["annotator_label"],
             "source_file": annotation["source_file"],
+            "run": annotation["run"],
             "colour": ANNOTATOR_COLOURS[index % len(ANNOTATOR_COLOURS)],
             "shapes": drawn,
             "not_drawn": len(shapes) - len(drawn),
@@ -502,3 +512,39 @@ def delete_export(export_id):
     if os.path.exists(path):
         os.remove(path)
     return jsonify({"deleted": str(export_id)})
+
+
+@routes.delete("/api/runs/<uuid:run_id>")
+@login_required(*WRITE_ROLES)
+def delete_run(run_id):
+    """Remove a run, the annotations it made and its run folder. The model weights
+    stay in the bucket: other runs may use them. A running run is refused: the tool may
+    still be writing to its folder."""
+    with g.db.cursor() as cur:
+        denied = _check_owner(cur, "runs", run_id)
+        if denied:
+            return denied
+        # Locked, so an import cannot close the run between this check and the delete.
+        cur.execute("SELECT status FROM _fd.imagehub_runs WHERE id = %s FOR UPDATE",
+                    (str(run_id),))
+        if cur.fetchone()[0] == "running":
+            return jsonify({"error": "this run is still running: import its results first, or "
+                                     "close it by importing a results.json with status "
+                                     "'failed'"}), 409
+        cur.execute("SELECT count(*) FROM _fd.imagehub_annotations WHERE run_id = %s",
+                    (str(run_id),))
+        annotations = cur.fetchone()[0]
+        # The annotations go with it (ON DELETE CASCADE).
+        cur.execute(
+            "DELETE FROM _fd.imagehub_runs WHERE id = %s "
+            "RETURNING dataset, tool, status, weights_sha256, n_images",
+            (str(run_id),),
+        )
+        dataset, tool, status, sha256, n_images = cur.fetchone()
+        record("imagehub_runs", actor=g.user, action="delete", before={
+            "id": str(run_id), "dataset": dataset, "tool": tool, "status": status,
+            "weights_sha256": sha256, "n_images": n_images, "annotations": annotations,
+        })
+    g.db.commit()
+    return jsonify({"deleted": str(run_id), "annotations_removed": annotations,
+                    "folder_removed": runs.remove_run_folder(run_id)})

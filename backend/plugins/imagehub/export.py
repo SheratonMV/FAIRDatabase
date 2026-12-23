@@ -101,7 +101,19 @@ def export_row(image, well):
     }
 
 
-class _Reader:
+def bucket_bytes(storage_path):
+    """Bytes of an object in one of this plugin's buckets. Raises
+    ``requests.RequestException`` when it cannot be read, ``TypeError`` when it
+    has no signed URL (no such object)."""
+    # The signed URL is used from inside Docker, so it keeps its own host.
+    signed = signed_url(storage_path, _SIGNED_URL_TTL)
+    url = browser_url(signed, signed, env_get("SUPABASE_KEY"))
+    response = requests.get(url, timeout=60)
+    response.raise_for_status()
+    return response.content
+
+
+class ImageReader:
     """Reads image bytes, keeping big zips open: opening one costs a second. An
     archive can also be a folder of images (``ingest.open_archive``)."""
 
@@ -113,7 +125,7 @@ class _Reader:
         for archive in self.zips.values():
             archive.close()
 
-    def _from_disk(self, image):
+    def from_disk(self, image):
         name = image["source_zip"]
         if name not in self.zips:
             path = os.path.join(self.disk_root, name)
@@ -127,23 +139,14 @@ class _Reader:
         with zipfile.ZipFile(io.BytesIO(self.zips[name].read(outer))) as nested:
             return nested.read(inner)
 
-    @staticmethod
-    def _from_bucket(image):
-        # The signed URL is used from inside Docker, so it keeps its own host.
-        signed = signed_url(image["storage_path"], _SIGNED_URL_TTL)
-        url = browser_url(signed, signed, env_get("SUPABASE_KEY"))
-        response = requests.get(url, timeout=60)
-        response.raise_for_status()
-        return response.content
-
     def read(self, image):
         """Bytes of an image: the bucket if it is there, else the disk."""
         if image["storage_path"]:
             try:
-                return self._from_bucket(image)
+                return bucket_bytes(image["storage_path"])
             except (requests.RequestException, TypeError):
                 pass  # the disk may still have it
-        return self._from_disk(image)
+        return self.from_disk(image)
 
 
 def _unique_path(path, used):
@@ -484,7 +487,7 @@ def build_export(cur, filters, owner_id, *, max_images, only_owner=None):
     export_id = str(uuid.uuid4())
     final_path = export_path(export_id)
     temp_path = f"{final_path}.tmp"
-    reader = _Reader(ingest.DISK_ROOT)
+    reader = ImageReader(ingest.DISK_ROOT)
     statuses, paths, missing = {}, {}, []
     thumbnails, thumbnail_bytes = {}, 0
     used = set()
