@@ -5,8 +5,11 @@ Handlers for data generalization and P29 score calculation.
 import os
 import uuid
 
-from flask import request, session, current_app
+from flask import request, session, current_app, g
+from psycopg2 import Error as DatabaseError
 from werkzeug.utils import secure_filename
+
+import logging
 
 from src.exceptions import GenericExceptionHandler
 from AnonyBiome.anonymization.p_29 import P_29_score
@@ -18,6 +21,34 @@ from .helpers import (
     drop_columns,
 )
 from src.form_handler import BaseHandler
+from src.dashboard.helpers import assert_can_modify_table
+from . import stored_table
+
+_log = logging.getLogger(__name__)
+
+# Session keys for a wizard run on a stored table (see stored_table.py).
+TABLE_SESSION_KEYS = ("source_table", "source_snapshot", "protected_columns", "saved_to_table")
+
+
+def protected_columns():
+    """Columns the wizard must not drop, map or score in the current run."""
+    return session.get("protected_columns") or [stored_table.FAIRSEAL_ROW]
+
+
+def _label(column):
+    if column == stored_table.FAIRSEAL_ROW:
+        return "The fairseal row tag"
+    return f"Column '{column}'"
+
+
+def refuse_protected(columns, action):
+    blocked = [c for c in columns if c in protected_columns()]
+    if blocked:
+        raise GenericExceptionHandler(
+            f"{_label(blocked[0])} cannot be {action}: the stored dataset needs it "
+            "to keep rows linked.",
+            status_code=400,
+        )
 
 
 class DataGeneralizationHandler(BaseHandler):
@@ -54,6 +85,11 @@ class DataGeneralizationHandler(BaseHandler):
                 "mappings": session.get("mappings", {}),
                 "missing_percentages": session.get("missing_percentages", {}),
                 "updated_percentages": session.get("updated_percentages", {}),
+                "source_table": session.get("source_table"),
+                "protected_columns": protected_columns(),
+                "saved_to_table": session.get("saved_to_table", False),
+                "has_fairseal_tag": stored_table.FAIRSEAL_ROW
+                in session.get("column_names", []),
                 "message": None,
             }
         )
@@ -89,6 +125,9 @@ class DataGeneralizationHandler(BaseHandler):
                 description: File upload failed
         """
         self._validate_file(file)
+        # A file run never writes to the database.
+        for key in TABLE_SESSION_KEYS:
+            session.pop(key, None)
         # Unique per upload: the upload folder is shared by all users, so a
         # plain filename would let two curators overwrite each other's
         # in-progress file (and /download_generalized would then serve it).
@@ -111,6 +150,132 @@ class DataGeneralizationHandler(BaseHandler):
                 f"File upload failed: {str(e)}", status_code=400
             )
 
+    def _new_upload_path(self, label):
+        filename = f"{uuid.uuid4().hex}_{secure_filename(label)}.csv"
+        return os.path.join(current_app.config["UPLOAD_FOLDER"], filename)
+
+    def handle_table_select(self, table_name):
+        """Start the wizard on a copy of a stored table the user may change.
+
+        The database is not touched until handle_save_to_table.
+        """
+        if not table_name:
+            raise GenericExceptionHandler("Choose a stored dataset.", status_code=400)
+        with g.db.cursor() as cur:
+            try:
+                assert_can_modify_table(cur, table_name, g.user, g.role)
+            except PermissionError:
+                raise GenericExceptionHandler("Dataset not found.", status_code=404)
+            if table_name not in stored_table.editable_tables(cur, g.user, g.role):
+                raise GenericExceptionHandler("Dataset not found.", status_code=404)
+            try:
+                frame = stored_table.export_table(cur, table_name)
+                # Read-only: end the transaction now, so opening a table in the
+                # wizard never holds a lock on it.
+                g.db.rollback()
+            except (DatabaseError, ValueError):
+                g.db.rollback()
+                _log.exception("wizard: exporting stored table failed")
+                raise GenericExceptionHandler(
+                    "Could not read the stored dataset.", status_code=500
+                )
+        if frame.empty:
+            raise GenericExceptionHandler("The stored dataset has no rows.", status_code=400)
+        working = self._new_upload_path(table_name)
+        snapshot = self._new_upload_path(table_name + "_snapshot")
+        frame.to_csv(working, index=False)
+        frame.to_csv(snapshot, index=False)
+        for key in TABLE_SESSION_KEYS:
+            session.pop(key, None)
+        self._filepath = working
+        self._update_session_and_context({
+            "uploaded": True,
+            "uploaded_filepath": working,
+            "source_table": table_name,
+            "source_snapshot": snapshot,
+            "protected_columns": stored_table.protected_columns(frame.columns),
+            "saved_to_table": False,
+            "column_names": frame.columns.tolist(),
+            "has_fairseal_tag": stored_table.FAIRSEAL_ROW in frame.columns,
+            "message": (
+                f"Opened a working copy of stored dataset '{table_name}'. The stored "
+                "data stays unchanged until you click 'Save to stored dataset' at the end."
+            ),
+        })
+        self._update_context({"protected_columns": protected_columns()})
+
+    def handle_save_to_table(self):
+        """Write the wizard's changes back to the stored table, in one transaction."""
+        table_name = session.get("source_table")
+        snapshot_path = session.get("source_snapshot")
+        if not table_name or not snapshot_path:
+            raise GenericExceptionHandler(
+                "This run is on an uploaded file, not a stored dataset.", status_code=400
+            )
+        if not session.get("all_steps_completed"):
+            raise GenericExceptionHandler(
+                "Finish all generalization steps before saving.", status_code=400
+            )
+        if request.form.get("confirm_replace") != "yes":
+            raise GenericExceptionHandler(
+                "Tick the box to confirm the original values will be replaced.",
+                status_code=400,
+            )
+        edited = self._load_dataframe()
+        snapshot = stored_table.read_text_csv(snapshot_path)
+        try:
+            plan = stored_table.plan_changes(
+                snapshot, edited, stored_table.protected_columns(snapshot.columns)
+            )
+        except ValueError as exc:
+            raise GenericExceptionHandler(
+                f"Cannot save: {exc}.", status_code=400
+            )
+        conn = g.db
+        try:
+            with conn.cursor() as cur:
+                try:
+                    assert_can_modify_table(cur, table_name, g.user, g.role)
+                except PermissionError:
+                    raise GenericExceptionHandler("Dataset not found.", status_code=404)
+                summary = stored_table.apply_changes(
+                    cur, table_name, snapshot.columns.tolist(), plan
+                )
+            conn.commit()
+        except stored_table.StaleTableError:
+            conn.rollback()
+            raise GenericExceptionHandler(
+                "The stored dataset was changed by someone else after you opened it "
+                "in the wizard. Nothing was saved; start again from the stored dataset.",
+                status_code=409,
+            )
+        except GenericExceptionHandler:
+            conn.rollback()
+            raise
+        except DatabaseError:
+            conn.rollback()
+            _log.exception("wizard: saving to stored table failed")
+            raise GenericExceptionHandler(
+                "Saving to the stored dataset failed. Nothing was saved.", status_code=500
+            )
+        _log.info(
+            "wizard saved to stored table %s by %s: %s", table_name, g.user, summary
+        )
+        # The saved state is the new baseline, so saving twice changes nothing.
+        edited.to_csv(snapshot_path, index=False)
+        message = (
+            f"Saved to stored dataset '{table_name}': {summary['changed_cells']} values "
+            f"replaced, {len(summary['dropped_columns'])} columns removed. The original "
+            "values are no longer stored."
+        )
+        if stored_table.FAIRSEAL_ROW in snapshot.columns:
+            message += (
+                " This dataset has encrypted sensitive columns: its owner must run "
+                "'fairseal prune' before researchers can fetch it again."
+            )
+        self._update_session_and_context({"saved_to_table": True, "message": message})
+        self._ctx["save_summary"] = summary
+
     async def handle_columns_drop(self):
         """
         Drop selected columns from the dataset.
@@ -122,6 +287,7 @@ class DataGeneralizationHandler(BaseHandler):
         """
         df = self._load_dataframe()
         columns_to_drop = request.form.getlist("columns_to_drop")
+        refuse_protected(columns_to_drop, "dropped")
 
         if not columns_to_drop:
             updates = {
@@ -154,6 +320,7 @@ class DataGeneralizationHandler(BaseHandler):
         """
         df = self._load_dataframe()
         columns_to_drop = request.form.getlist("columns_to_drop")
+        refuse_protected(columns_to_drop, "dropped")
 
         if not columns_to_drop:
             updates = {
@@ -184,6 +351,7 @@ class DataGeneralizationHandler(BaseHandler):
         """
         df = self._load_dataframe()
         quasi_identifiers = request.form.getlist("quasi_identifiers")
+        refuse_protected(quasi_identifiers, "a quasi-identifier")
         self._update_session_and_context(
             {"quasi_identifiers": quasi_identifiers})
 
@@ -291,6 +459,9 @@ class DataP29ScoreHandler(BaseHandler):
                 "columns": [],
                 "quasi_identifiers": session.get("quasi_identifiers", []),
                 "sensitive_attributes": session.get("sensitive_attributes", []),
+                "source_table": session.get("source_table"),
+                "protected_columns": protected_columns(),
+                "saved_to_table": session.get("saved_to_table", False),
                 "error": None,
                 "message": None,
             }
@@ -324,6 +495,12 @@ class DataP29ScoreHandler(BaseHandler):
         """
         quasi_idents = request.form.getlist("quasi_identifiers")
         sens_attr = request.form.getlist("sensitive_attributes")
+        blocked = [c for c in quasi_idents + sens_attr if c in protected_columns()]
+        if blocked:
+            self._ctx["error"] = (
+                f"{_label(blocked[0])} cannot be selected for privacy scoring."
+            )
+            return
 
         self._update_session_and_context(
             {

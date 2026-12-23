@@ -24,7 +24,7 @@
             <i class="fa fa-info-circle info-icon" aria-hidden="true" class="text-primary-custom"></i>
             </a>
          </h3>
-         {% for column in columns %}
+         {% for column in columns if column not in protected_columns %}
          <label>
          <input type="checkbox" name="quasi_identifiers" value="{{ column }}">
          {{ column }}
@@ -37,7 +37,7 @@
             <i class="fa fa-info-circle info-icon" aria-hidden="true" class="text-primary-custom"></i>
             </a>
          </h3>
-         {% for column in columns %}
+         {% for column in columns if column not in protected_columns %}
          <label>
          <input type="checkbox" name="sensitive_attributes" value="{{ column }}">
          {{ column }}
@@ -265,6 +265,11 @@
    <div class="col-12">
       <br>
       <div class="mb-3">
+         {% if source_table and not saved_to_table %}
+         <p>Scored on the working copy. The stored dataset '{{ source_table }}' is unchanged until you save it on the <a href="{{ url_for('data_generalization_routes.data_generalization') }}">generalization page</a>.</p>
+         {% elif not source_table %}
+         <p>Nothing has been stored in the database. Download the file and store it through Upload.</p>
+         {% endif %}
          <a type="button" class="btn btn-cancel-custom" href="{{ url_for('data_generalization_routes.download_generalized') }}">Download Anonymised Dataset</a>
       </div>
       {% if p29result == 0.0 %}

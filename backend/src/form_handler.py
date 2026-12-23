@@ -38,7 +38,12 @@ class BaseHandler:
                     "No valid uploaded file found in session.", status_code=400
                 )
 
-            df = pd.read_csv(self._filepath)
+            # A copy of a stored table is read as text, so values are written
+            # back exactly as stored unless the user changed them.
+            if self._session.get("source_table"):
+                df = pd.read_csv(self._filepath, dtype=str)
+            else:
+                df = pd.read_csv(self._filepath)
             if df.empty:
                 raise GenericExceptionHandler(
                     "Uploaded file is empty.",
