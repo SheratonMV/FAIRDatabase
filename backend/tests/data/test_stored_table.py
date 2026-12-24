@@ -31,6 +31,7 @@ def _snapshot():
 
 
 PROTECTED = stored_table.protected_columns(COLUMNS)
+ROW_IDS = ["1", "2", "3"]
 
 
 def test_protected_columns_are_row_number_patient_and_tag():
@@ -73,8 +74,9 @@ def test_edits_the_wizard_cannot_make_are_refused(edit, message):
 class _FakeCursor:
     """Records SQL; answers the column lookup; reports updated row counts."""
 
-    def __init__(self, columns, updated_rows=None):
+    def __init__(self, columns, updated_rows=None, row_ids=(1, 2, 3)):
         self.columns = columns
+        self.row_ids = row_ids
         self.updated_rows = updated_rows
         self.statements = []
         self.rowcount = 0
@@ -88,6 +90,8 @@ class _FakeCursor:
         self.statements.append(text)
         if "information_schema.columns" in text:
             self._rows = [(c,) for c in self.columns]
+        if text.startswith("Composed([SQL('SELECT ')"):  # the stored row numbers
+            self._rows = [(r,) for r in self.row_ids]
         if text.startswith("UPDATE"):
             self.rowcount = self.updated_rows if self.updated_rows is not None else text.count("(")
 
@@ -104,7 +108,7 @@ def _plan():
 def test_apply_locks_updates_only_unchanged_stored_values_then_drops():
     cur = _FakeCursor(COLUMNS, updated_rows=3)
     with patch.object(stored_table.sql.Composed, "as_string", lambda self, ctx: "UPDATE t SET age = v.new FROM (VALUES %s) WHERE t.age IS NOT DISTINCT FROM v.old"):
-        summary = stored_table.apply_changes(cur, "example_p1", COLUMNS, _plan())
+        summary = stored_table.apply_changes(cur, "example_p1", COLUMNS, ROW_IDS, _plan())
     assert any("LOCK TABLE" in str(s) for s in cur.statements)
     assert any("IS NOT DISTINCT FROM v.old" in s for s in cur.statements)
     assert any("DROP COLUMN" in str(s) for s in cur.statements)
@@ -115,15 +119,46 @@ def test_value_changed_by_someone_else_makes_save_stale():
     cur = _FakeCursor(COLUMNS, updated_rows=2)  # one stored value no longer matches
     with patch.object(stored_table.sql.Composed, "as_string", lambda self, ctx: "UPDATE t FROM (VALUES %s)"):
         with pytest.raises(stored_table.StaleTableError):
-            stored_table.apply_changes(cur, "example_p1", COLUMNS, _plan())
+            stored_table.apply_changes(cur, "example_p1", COLUMNS, ROW_IDS, _plan())
     assert not any("DROP COLUMN" in str(s) for s in cur.statements)
 
 
 def test_column_layout_changed_by_someone_else_makes_save_stale():
     cur = _FakeCursor(COLUMNS + ["new_column"])
     with pytest.raises(stored_table.StaleTableError):
-        stored_table.apply_changes(cur, "example_p1", COLUMNS, _plan())
+        stored_table.apply_changes(cur, "example_p1", COLUMNS, ROW_IDS, _plan())
     assert not any(str(s).startswith("UPDATE") for s in cur.statements)
+
+
+def test_row_added_by_someone_else_makes_save_stale():
+    # A row stored after the wizard copied the table was never generalized.
+    cur = _FakeCursor(COLUMNS, row_ids=(1, 2, 3, 4))
+    with pytest.raises(stored_table.StaleTableError, match="rows were added"):
+        stored_table.apply_changes(cur, "example_p1", COLUMNS, ROW_IDS, _plan())
+    assert not any(str(s).startswith("UPDATE") for s in cur.statements)
+
+
+def test_row_removed_by_someone_else_makes_save_stale():
+    cur = _FakeCursor(COLUMNS, row_ids=(1, 3))
+    with pytest.raises(stored_table.StaleTableError, match="removed"):
+        stored_table.apply_changes(cur, "example_p1", COLUMNS, ROW_IDS, _plan())
+
+
+def test_update_accepts_empty_text_where_the_copy_has_an_empty_cell():
+    # The working file cannot tell NULL from empty text; both must match.
+    cur = _FakeCursor(COLUMNS, updated_rows=3)
+    seen = []
+    with patch.object(stored_table.sql.Composed, "as_string", lambda self, ctx: seen.append(repr(self)) or "UPDATE t (VALUES %s)"):
+        stored_table.apply_changes(cur, "example_p1", COLUMNS, ROW_IDS, _plan())
+    assert any("OR (v.old IS NULL AND t." in q and "= ''))" in q for q in seen)
+
+
+def test_text_like_na_is_read_as_text_not_as_missing(tmp_path):
+    path = tmp_path / "copy.csv"
+    path.write_text("rowid,city\n1,NA\n2,null\n3,\n")
+    frame = stored_table.read_text_csv(path)
+    assert frame["city"].tolist()[:2] == ["NA", "null"]
+    assert pd.isna(frame.loc[2, "city"])
 
 
 # --- handler steps -------------------------------------------------------
@@ -209,10 +244,18 @@ def test_save_writes_changes_commits_and_reminds_fairseal_owner(app):
         with (
             patch("src.data.form.assert_can_modify_table"),
             patch.object(stored_table, "apply_changes", return_value=summary) as apply,
+            patch("src.data.form.audit_record") as audit,
         ):
             handler = DataGeneralizationHandler()
             handler.handle_save_to_table()
-        plan = apply.call_args.args[3]
+        assert apply.call_args.args[3] == ["1", "2", "3"]
+        plan = apply.call_args.args[4]
+        # Audited with names and counts only, never the replaced values.
+        audit.assert_called_once_with(
+            "dataset_generalization", "owner", "replace_values",
+            after={"table": "example_p1", **summary},
+        )
+        assert "23" not in repr(audit.call_args)
         assert plan["dropped"] == ["city"]
         assert [cell[2] for cell in plan["updates"]["age"]] == ["20-29", "30-39", "40-49"]
         g.db.commit.assert_called_once()

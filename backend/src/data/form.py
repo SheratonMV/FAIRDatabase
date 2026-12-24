@@ -21,6 +21,7 @@ from .helpers import (
     drop_columns,
 )
 from src.form_handler import BaseHandler
+from kernel.audit import record as audit_record
 from src.dashboard.helpers import assert_can_modify_table
 from . import stored_table
 
@@ -239,8 +240,16 @@ class DataGeneralizationHandler(BaseHandler):
                 except PermissionError:
                     raise GenericExceptionHandler("Dataset not found.", status_code=404)
                 summary = stored_table.apply_changes(
-                    cur, table_name, snapshot.columns.tolist(), plan
+                    cur, table_name, snapshot.columns.tolist(),
+                    snapshot[stored_table.ROW_ID].tolist(), plan,
                 )
+            # The originals are gone after this save, so record who replaced
+            # what, in the same transaction. Only names and counts: the old
+            # values are exactly what generalization is meant to remove.
+            audit_record(
+                "dataset_generalization", g.user, "replace_values",
+                after={"table": table_name, **summary},
+            )
             conn.commit()
         except stored_table.StaleTableError:
             conn.rollback()

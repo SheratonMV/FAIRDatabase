@@ -231,6 +231,95 @@ def test_06_column_added_meanwhile_refuses_and_writes_nothing(app, conn, other_c
     assert raw_rows(conn, table) == before
 
 
+def test_06b_row_added_meanwhile_refuses_and_writes_nothing(app, conn, other_conn, make_user):
+    # The new row was never generalized, so saving would leave it identifying.
+    owner = make_user("curator")
+    table = upload(app, conn, owner, "rowadded", sample())[0]
+    wizard = Wizard(app, conn, owner, "curator")
+    wizard.run_to_save(table, ["name"], "Age2", AGE_MAP)
+    with other_conn.cursor() as cur:
+        cur.execute(
+            sql.SQL("INSERT INTO _fd.{} (patient, \"Age2\") VALUES ('h5', '52')").format(
+                sql.Identifier(table)
+            )
+        )
+    other_conn.commit()
+    before = raw_rows(conn, table)
+    with pytest.raises(GenericExceptionHandler) as exc:
+        wizard.save()
+    assert exc.value.status_code == 409
+    assert raw_rows(conn, table) == before
+
+
+def test_06c_stored_empty_text_cell_can_be_changed(app, conn, make_user):
+    # The copy shows NULL and '' both as an empty cell; a change to a stored ''
+    # must save, not be mistaken for someone else's edit.
+    owner = make_user("curator")
+    table = upload(app, conn, owner, "emptytext", sample())[0]
+    with conn.cursor() as cur:
+        cur.execute(sql.SQL("UPDATE _fd.{} SET city = '' WHERE rowid = 2").format(sql.Identifier(table)))
+    conn.commit()
+    snapshot = stored_table.export_table(conn.cursor(), table)
+    conn.rollback()
+    path = f"{app.config['UPLOAD_FOLDER']}/emptytext.csv"
+    snapshot.to_csv(path, index=False)
+    snapshot = stored_table.read_text_csv(path)
+    edited = snapshot.copy()
+    edited["city"] = ["South", "South", "South", "South"]
+    plan = stored_table.plan_changes(
+        snapshot, edited, stored_table.protected_columns(snapshot.columns)
+    )
+    stored_table.apply_changes(
+        conn.cursor(), table, snapshot.columns.tolist(), snapshot["rowid"].tolist(), plan
+    )
+    conn.commit()
+    names, rows = raw_rows(conn, table)
+    assert [dict(zip(names, r))["city"] for r in rows] == ["South"] * 4
+
+
+def test_06d_stored_text_na_can_be_mapped_and_saved(app, conn, make_user):
+    # pandas reads "NA" as missing by default; here it is a stored value to map.
+    owner = make_user("curator")
+    table = upload(app, conn, owner, "natext", sample())[0]
+    # Set the text directly: the upload itself may read "NA" as missing.
+    with conn.cursor() as cur:
+        for row_id, text in ((1, "NA"), (2, "null"), (4, "None")):
+            cur.execute(
+                sql.SQL("UPDATE _fd.{} SET city = %s WHERE rowid = %s").format(sql.Identifier(table)),
+                (text, row_id),
+            )
+    conn.commit()
+    wizard = Wizard(app, conn, owner, "curator")
+    wizard.run_to_save(
+        table, [], "city", {"NA": "unknown", "null": "unknown", "None": "unknown", "Leiden": "South"}
+    )
+    wizard.save()
+    names, rows = raw_rows(conn, table)
+    assert [dict(zip(names, r))["city"] for r in rows] == ["unknown", "unknown", "South", "unknown"]
+
+
+def test_06e_save_is_audited_without_the_replaced_values(app, conn, make_user):
+    owner = make_user("curator")
+    table = upload(app, conn, owner, "audit", sample())[0]
+    wizard = Wizard(app, conn, owner, "curator")
+    wizard.run_to_save(table, ["name"], "Age2", AGE_MAP)
+    wizard.save()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT action, after_state FROM _fd.plugin_audit "
+            "WHERE resource = 'dataset_generalization' AND actor = %s",
+            (owner,),
+        )
+        rows = cur.fetchall()
+    conn.rollback()
+    assert len(rows) == 1
+    action, after = rows[0]
+    assert action == "replace_values"
+    assert after["table"] == table and after["changed_cells"] == 4
+    assert after["dropped_columns"] == ["name"]
+    assert "Ann" not in str(after) and "37" not in str(after)
+
+
 def test_07_save_in_progress_blocks_other_writers(app, conn, other_conn, make_user):
     owner = make_user("curator")
     table = upload(app, conn, owner, "lock", sample())[0]
@@ -241,7 +330,9 @@ def test_07_save_in_progress_blocks_other_writers(app, conn, other_conn, make_us
     plan = stored_table.plan_changes(
         snapshot, edited, stored_table.protected_columns(snapshot.columns)
     )
-    stored_table.apply_changes(conn.cursor(), table, snapshot.columns.tolist(), plan)
+    stored_table.apply_changes(
+        conn.cursor(), table, snapshot.columns.tolist(), snapshot["rowid"].tolist(), plan
+    )
     # Save not committed yet: another writer must wait.
     with other_conn.cursor() as cur:
         cur.execute("SET lock_timeout = '300ms'")
@@ -270,7 +361,9 @@ def test_08_failure_in_second_column_undoes_the_first(app, conn, other_conn, mak
     other_conn.commit()
     before = raw_rows(conn, table)
     with pytest.raises(stored_table.StaleTableError):
-        stored_table.apply_changes(conn.cursor(), table, snapshot.columns.tolist(), plan)
+        stored_table.apply_changes(
+            conn.cursor(), table, snapshot.columns.tolist(), snapshot["rowid"].tolist(), plan
+        )
     conn.rollback()
     assert raw_rows(conn, table) == before
 

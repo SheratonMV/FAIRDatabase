@@ -39,9 +39,12 @@ class BaseHandler:
                 )
 
             # A copy of a stored table is read as text, so values are written
-            # back exactly as stored unless the user changed them.
+            # back exactly as stored unless the user changed them. Only an empty
+            # cell is missing: stored text such as "NA" must stay "NA".
             if self._session.get("source_table"):
-                df = pd.read_csv(self._filepath, dtype=str)
+                df = pd.read_csv(
+                    self._filepath, dtype=str, keep_default_na=False, na_values=[""]
+                )
             else:
                 df = pd.read_csv(self._filepath)
             if df.empty:

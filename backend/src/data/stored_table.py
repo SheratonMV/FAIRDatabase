@@ -90,8 +90,13 @@ def export_table(cur, table):
 
 
 def read_text_csv(path):
-    """Read a wizard file keeping every value as text; empty cells stay missing."""
-    return pd.read_csv(path, dtype=str)
+    """Read a wizard file keeping every value as text.
+
+    Only an empty cell counts as missing. pandas would also read text such as
+    "NA", "null" or "None" as missing: the wizard could then not map a stored
+    "NA", and a save changing it would be refused as if someone else had.
+    """
+    return pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
 
 
 def _cell(value):
@@ -136,7 +141,7 @@ def plan_changes(snapshot, edited, protected):
     return {"dropped": dropped, "updates": updates}
 
 
-def apply_changes(cur, table, snapshot_columns, plan):
+def apply_changes(cur, table, snapshot_columns, snapshot_row_ids, plan):
     """Write the planned changes. Caller commits, or rolls back on any error."""
     table_id = sql.Identifier(table)
     schema_id = sql.Identifier(SCHEMA)
@@ -146,13 +151,23 @@ def apply_changes(cur, table, snapshot_columns, plan):
     )
     if table_columns(cur, table) != list(snapshot_columns):
         raise StaleTableError("the stored table's columns changed")
+    # Rows added after the wizard copied the table were never generalized, and
+    # rows removed since then cannot be checked: refuse both.
+    cur.execute(
+        sql.SQL("SELECT {} FROM {}.{}").format(sql.Identifier(ROW_ID), schema_id, table_id)
+    )
+    if {int(row[0]) for row in cur.fetchall()} != {int(r) for r in snapshot_row_ids}:
+        raise StaleTableError("rows were added to or removed from the stored table")
     changed_cells = 0
     for column, cells in plan["updates"].items():
         column_id = sql.Identifier(column)
         query = sql.SQL(
             "UPDATE {schema}.{table} AS t SET {col} = v.new "
             "FROM (VALUES %s) AS v(rowid, old, new) "
-            "WHERE t.rowid = v.rowid AND t.{col} IS NOT DISTINCT FROM v.old"
+            "WHERE t.rowid = v.rowid AND (t.{col} IS NOT DISTINCT FROM v.old "
+            # The working file writes NULL and empty text both as an empty
+            # cell, so an empty cell in the copy matches either one.
+            "OR (v.old IS NULL AND t.{col} = ''))"
         ).format(schema=schema_id, table=table_id, col=column_id)
         values = [(int(row_id), old, new) for row_id, old, new in cells]
         # One statement per column, so rowcount counts every updated row.
