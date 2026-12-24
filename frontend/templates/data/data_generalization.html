@@ -20,7 +20,18 @@
    {% endwith %}
    {% if uploaded %}
    <div style="text-align: right; margin-bottom: 0.5cm;">
-      <a href="{{ url_for('data_generalization_routes.reset_generalization') }}" class="btn btn-cancel-custom btn-sm">Upload New Dataset</a>
+      <a href="{{ url_for('data_generalization_routes.reset_generalization') }}" class="btn btn-cancel-custom btn-sm">Start over</a>
+   </div>
+   <div class="alert {% if source_table and not saved_to_table %}alert-warning{% else %}alert-info{% endif %}" role="status">
+      {% if source_table and saved_to_table %}
+      <strong>Stored dataset '{{ source_table }}' now holds the generalized version.</strong>
+      {% elif source_table %}
+      <strong>Editing a working copy of stored dataset '{{ source_table }}'.</strong>
+      The stored data is <strong>not changed</strong> until you click "Save to stored dataset" at the end.
+      {% else %}
+      <strong>Editing an uploaded file.</strong>
+      Nothing is stored in the database: at the end, download the generalized file and store it through Upload.
+      {% endif %}
    </div>
    {% endif %}
    {% if not uploaded %}
@@ -28,15 +39,37 @@
       <div class="card-body">
          <h1 class="display-3">Data generalization module</h1>
          <p>Welcome to the data generalization module. In this module, you can upload omics and healthcare datasets to generalize them. <br>
-            Personal identification information (PII) must be removed or generalized to ensure compliance with the General Data Protection Regulation (GDPR).<br>
-            Start by importing a .csv file.
+            Personal identification information (PII) must be removed or generalized to ensure compliance with the General Data Protection Regulation (GDPR).
          </p>
-         <form method="post" enctype="multipart/form-data">{{ csrf_input() }}
-            <div class="form-group">
-               <input class="form-control" type="file" name="file" id="file" style="background-color: white; margin-bottom: 0.5cm;" accept=".csv" required>
+         <div class="row text-start">
+            <div class="col-md-6 mb-3">
+               <h4>Generalize a stored dataset</h4>
+               <p>Changes the dataset in the database. You work on a copy; the stored data is only replaced when you click "Save to stored dataset" at the end.</p>
+               {% if editable_tables %}
+               <form method="post">{{ csrf_input() }}
+                  <label for="table_name" class="form-label">Stored dataset</label>
+                  <select class="form-select" name="table_name" id="table_name" style="margin-bottom: 0.5cm;" required>
+                     {% for table in editable_tables %}
+                     <option value="{{ table }}">{{ table }}</option>
+                     {% endfor %}
+                  </select>
+                  <button type="submit" name="submit_button" value="select_table" class="btn btn-primary-custom">Open</button>
+               </form>
+               {% else %}
+               <p class="text-muted">You have no stored datasets you can change.</p>
+               {% endif %}
             </div>
-            <button type="submit" class="btn btn-primary-custom">Import</button>
-         </form>
+            <div class="col-md-6 mb-3">
+               <h4>Generalize a file before storing it</h4>
+               <p>Nothing is stored in the database. At the end, download the generalized file and store it through Upload.</p>
+               <form method="post" enctype="multipart/form-data">{{ csrf_input() }}
+                  <div class="form-group">
+                     <input class="form-control" type="file" name="file" id="file" style="background-color: white; margin-bottom: 0.5cm;" accept=".csv" required>
+                  </div>
+                  <button type="submit" class="btn btn-primary-custom">Import</button>
+               </form>
+            </div>
+         </div>
       </div>
    </div>
    {% endif %}
@@ -46,7 +79,7 @@
       <p>Direct identifiers are attributes that can directly identify an individual without the need for additional information, such as name and passport number.</p>
    </div>
    <form method="post">{{ csrf_input() }}
-      {% for col in column_names %}
+      {% for col in column_names if col not in protected_columns %}
       <div class="form-check">
          <input class="form-check-input" type="checkbox" id="column_{{ loop.index }}" name="columns_to_drop" value="{{ col }}">
          <label class="form-check-label" for="column_{{ loop.index }}">{{ col }}</label>
@@ -87,7 +120,7 @@
       </p>
    </div>
    <form method="post">{{ csrf_input() }}
-      {% for col, percentage in missing_percentages.items() %}
+      {% for col, percentage in missing_percentages.items() if col not in protected_columns %}
       <div class="form-check">
          <input class="form-check-input" type="checkbox" id="column_{{ loop.index }}" name="columns_to_drop" value="{{ col }}">
          <label class="form-check-label" for="column_{{ loop.index }}">{{ col }} - {{ percentage }}% missing</label>
@@ -127,7 +160,7 @@
       </p>
    </div>
    <form method="post">{{ csrf_input() }}
-      {% for col in column_names %}
+      {% for col in column_names if col not in protected_columns %}
       <div class="form-check">
          <input class="form-check-input" type="checkbox" id="quasi_identifier_{{ loop.index }}" name="quasi_identifiers" value="{{ col }}">
          <label class="form-check-label" for="quasi_identifier_{{ loop.index }}">{{ col }}</label>
@@ -183,9 +216,33 @@
    </form>
    {% endif %}
    {% if all_steps_completed %}
+   {% if source_table and not saved_to_table %}
+   <div class="bd-callout bd-callout-default">
+      <h3>Save to stored dataset</h3>
+      <p>The working copy is generalized. The stored dataset '{{ source_table }}' is <strong>still unchanged</strong>.
+         Saving replaces its original values and removes the dropped columns; the originals cannot be recovered.</p>
+      {% if has_fairseal_tag %}
+      <p>This dataset has encrypted sensitive columns. After saving, its owner must run <code>fairseal prune</code> before researchers can fetch it again.</p>
+      {% endif %}
+      <form method="post">{{ csrf_input() }}
+         <div class="form-check" style="margin-bottom: 0.5cm;">
+            <input class="form-check-input" type="checkbox" id="confirm_replace" name="confirm_replace" value="yes" required>
+            <label class="form-check-label" for="confirm_replace">I understand the original values in '{{ source_table }}' will be replaced.</label>
+         </div>
+         <button type="submit" name="submit_button" value="save_to_table" class="btn btn-primary-custom">Save to stored dataset</button>
+      </form>
+   </div>
+   {% elif not source_table %}
+   <div class="bd-callout bd-callout-default">
+      <h3>Generalized file ready</h3>
+      <p>Your uploaded file is generalized. <strong>Nothing has been stored in the database.</strong>
+         Download it, then store it through Upload.</p>
+      <a type="button" class="btn btn-cancel-custom" href="{{ url_for('data_generalization_routes.download_generalized') }}">Download generalized file</a>
+   </div>
+   {% endif %}
    <div class="bd-callout bd-callout-default">
       <h3>Privacy metric score</h3>
-      <p>Now the dataset has been generalised, a preliminary privacy metric score can be given. </p>
+      <p>{% if source_table %}A preliminary privacy metric score can be given for the {% if saved_to_table %}saved{% else %}working copy of the{% endif %} dataset.{% else %}A preliminary privacy metric score can be given for the generalized file.{% endif %}</p>
    </div>
    <div class="row" style="margin-bottom: 0.5cm;">
       <div class="col-8">

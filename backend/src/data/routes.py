@@ -20,7 +20,8 @@ from flask import (
 
 from src.auth.decorators import login_required
 from src.dashboard.helpers import assert_can_modify_dataset, assert_can_modify_table
-from .form import DataGeneralizationHandler, DataP29ScoreHandler
+from .form import DataGeneralizationHandler, DataP29ScoreHandler, TABLE_SESSION_KEYS
+from .stored_table import editable_tables
 from kernel import dp_budget as fl_db
 
 import asyncio
@@ -72,6 +73,15 @@ def data_generalization():
             asyncio.run(handler.handle_quasi_identifiers())
         elif btn == "submit_mapping":
             asyncio.run(handler.handle_mapping())
+        elif btn == "select_table":
+            handler.handle_table_select(request.form.get("table_name", ""))
+        elif btn == "save_to_table":
+            handler.handle_save_to_table()
+
+    if not handler.ctx.get("uploaded"):
+        # Start page: the stored datasets this user may generalize in place.
+        with g.db.cursor() as cur:
+            handler.ctx["editable_tables"] = editable_tables(cur, g.user, g.role)
 
     return render_template("/data/data_generalization.html", **handler.ctx)
 
@@ -163,6 +173,7 @@ def reset_generalization():
         "current_quasi_identifier", "current_quasi_identifier_index",
         "mappings", "missing_percentages", "updated_percentages",
         "uploaded_filepath",
+        *TABLE_SESSION_KEYS,
     ]
     for k in _keys:
         session.pop(k, None)
