@@ -19,24 +19,28 @@ from kernel import dp_budget as fl_db
 routes = Blueprint("privacy_routes", __name__)
 
 
-@routes.route("/privacy_processing")
+@routes.route("/privacy_processing", methods=["GET", "POST"])
 @login_required("admin", "curator", "accessor")
 def privacy_processing():
     """
-    Run privacy enforcement analysis on uploaded data.
+    Choose k, l and t, preview the rows they remove, then apply them.
     ---
     tags:
       - privacy-processing
     responses:
       200:
-        description: Privacy metrics computed and rendered.
+        description: Settings form, preview counts, or the score after filtering.
       400:
         description: File missing or session expired.
       401:
         description: User not authenticated.
     """
     handler = PrivacyProcessingHandler()
-    handler.handle_p29_score()
+    if request.method == "POST":
+        if request.form.get("action") == "apply":
+            handler.handle_apply()
+        else:
+            handler.handle_preview()
 
     return render_template("/data/privacy_processing.html", **handler.ctx)
 

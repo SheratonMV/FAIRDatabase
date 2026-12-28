@@ -13,14 +13,27 @@ class TestPrivacyRoutes:
             sess["uploaded_filepath"] = self.filepath
             sess["quasi_identifiers"] = ["age"]
             sess["sensitive_attributes"] = ["income"]
-            sess["t_threshold"] = 0.5
-            sess["k_threshold"] = 1
-            sess["l_threshold"] = 0.0
 
-    def test_privacy_processing_success(self):
+    def test_privacy_processing_opens_settings_form(self):
+        # Opening the page only asks for k, l and t; nothing is filtered yet.
         response = self.client.get("/privacy/privacy_processing")
         assert response.status_code == 200
-        assert b"p29result" in response.data or b"result" in response.data
+        assert b'name="k"' in response.data
+        assert b"Updated P29-Score" not in response.data
+
+    def test_privacy_processing_preview_then_apply(self):
+        settings = {"k": "2", "l": "0", "t": "0.99"}
+        response = self.client.post(
+            "/privacy/privacy_processing", data={**settings, "action": "preview"}
+        )
+        assert response.status_code == 200
+        assert b"Rows left:" in response.data
+
+        response = self.client.post(
+            "/privacy/privacy_processing", data={**settings, "action": "apply"}
+        )
+        assert response.status_code == 200
+        assert b"Updated P29-Score" in response.data or b"remove every row" in response.data
 
 
 class TestDifferentialPrivacy:

@@ -2,11 +2,13 @@
 Handlers for privacy processing and differential privacy noise addition in data anonymization workflows.
 """
 
+import math
+
 from flask import request, session
 from src.form_handler import BaseHandler
-from AnonyBiome.anonymization.enforce_privacy import enforce_privacy
 from AnonyBiome.anonymization.p_29 import P_29_score
 from .helpers import add_noise_to_df, validate_column_selection
+from .thresholds import apply_thresholds, parse_thresholds, preview_counts
 from src.exceptions import GenericExceptionHandler
 
 import logging
@@ -15,20 +17,13 @@ _log = logging.getLogger(__name__)
 
 class PrivacyProcessingHandler(BaseHandler):
     """
-    Manage privacy processing, including P29 score calculation and enforcement.
+    Let the user choose k, l and t, preview how many rows they remove, then apply.
+
+    GET shows the form; POST "Preview" only counts; POST "Apply" removes the
+    failing groups, saves the working copy and scores what is left.
     """
 
     def __init__(self):
-        """
-        Initialize handler, set file path and update context with user info
-        and request path.
-        ---
-        tags:
-          - privacy-processing
-        responses:
-          200:
-            description: Context initialized with user and file info.
-        """
         super().__init__()
         self._filepath = session.get("uploaded_filepath")
         self._update_context(
@@ -36,156 +31,123 @@ class PrivacyProcessingHandler(BaseHandler):
                 "user_email": session.get("email"),
                 "filepath": self._filepath,
                 "current_path": request.path,
+                "quasi_identifiers": session.get("quasi_identifiers", []),
+                "sensitive_attributes": session.get("sensitive_attributes", []),
+                # Refill the form with what the user typed, or chose last time.
+                "k_value": session.get("k_threshold", ""),
+                "l_value": session.get("l_threshold", ""),
+                "t_value": session.get("t_threshold", ""),
+                "preview": None,
+                "applied": False,
+                "error": None,
             }
         )
 
-    def handle_p29_score(self):
-        """
-        Entrypoint for P29 score calculation and privacy enforcement.
-        ---
-        tags:
-          - privacy-processing
-        responses:
-          200:
-            description: P29 score calculated and context updated with results.
-          400:
-            description: Missing quasi-identifiers or sensitive attributes.
-          500:
-            description: Internal error during P29 score processing.
-        """
+    def _columns_chosen(self):
+        if self._ctx["quasi_identifiers"] and self._ctx["sensitive_attributes"]:
+            return True
+        self._ctx["error"] = (
+            "Choose quasi-identifiers and sensitive attributes on the P29-Score page first."
+        )
+        return False
+
+    def _read_thresholds(self):
+        """Parse the form; on a bad value show the reason and return None."""
+        self._update_context({
+            "k_value": request.form.get("k", ""),
+            "l_value": request.form.get("l", ""),
+            "t_value": request.form.get("t", ""),
+        })
+        try:
+            return parse_thresholds(request.form)
+        except ValueError as exc:
+            self._ctx["error"] = str(exc)
+            return None
+
+    def handle_preview(self):
+        """Count the rows k alone and all three rules would remove; save nothing."""
+        if not self._columns_chosen():
+            return
+        thresholds = self._read_thresholds()
+        if thresholds is None:
+            return
+        df = self._load_dataframe()
+        self._ctx["preview"] = self._counts(df, thresholds)
+
+    def handle_apply(self):
+        """Remove the failing groups, save the working copy, score what is left."""
+        if not self._columns_chosen():
+            return
+        thresholds = self._read_thresholds()
+        if thresholds is None:
+            return
+        k, l, t = thresholds
+        quasi_idents = self._ctx["quasi_identifiers"]
+        sens_attr = self._ctx["sensitive_attributes"]
         try:
             df = self._load_dataframe()
-            quasi_idents, sens_attr, t_thresh, k_thresh, l_thresh = (
-                self._get_privacy_params()
-            )
-
-            if not quasi_idents or not sens_attr:
-                self._ctx["error"] = (
-                    "Please select both quasi-identifiers and sensitive attributes."
-                )
+            filtered_df = apply_thresholds(df, quasi_idents, sens_attr, k, l, t)
+            if filtered_df.empty:
+                # Refuse rather than save an empty working copy.
+                self._ctx["preview"] = self._counts(df, thresholds)
+                self._ctx["error"] = "These settings remove every row; choose looser ones."
                 return
-
-            filtered_df = self._apply_privacy_enforcement(
-                df, quasi_idents, sens_attr, t_thresh, k_thresh, l_thresh
-            )
             self._save_dataframe(filtered_df)
-            self._evaluate_and_update_context(df, quasi_idents, sens_attr)
-
+            self._update_session(
+                {"k_threshold": k, "l_threshold": l, "t_threshold": t}
+            )
+            self._ctx["preview"] = {
+                "total": len(df),
+                "kept_by_k": None,
+                "kept_all": len(filtered_df),
+            }
+            # Score the rows that are kept, not the input.
+            self._evaluate_and_update_context(filtered_df, quasi_idents, sens_attr)
+            self._ctx["applied"] = True
         except GenericExceptionHandler:
             raise
         except Exception:
-            _log.exception("p_29 privacy filtering failed")
+            _log.exception("privacy filtering failed")
             raise GenericExceptionHandler(
                 "Failed to apply the privacy thresholds.", status_code=500
             )
 
-    def _get_privacy_params(self):
-        """
-        Extract privacy parameters from session.
-        ---
-        tags:
-          - privacy-processing
-        responses:
-          200:
-            description: Returns tuple (quasi_identifiers, sensitive_attributes, t_threshold, k_threshold, l_threshold).
-        """
-        return (
-            session.get("quasi_identifiers", []),
-            session.get("sensitive_attributes", []),
-            session.get("t_threshold", 0.5),
-            session.get("k_threshold", 1),
-            session.get("l_threshold", 0.0),
+    def _counts(self, df, thresholds):
+        k, l, t = thresholds
+        return preview_counts(
+            df, self._ctx["quasi_identifiers"], self._ctx["sensitive_attributes"], k, l, t
         )
 
-    def _apply_privacy_enforcement(self, df, quasi_idents, sens_attr, t, k, l):
-        """
-        Apply privacy enforcement algorithm to dataframe.
-        ---
-        tags:
-          - privacy-processing
-        parameters:
-          - name: df
-            in: body
-            type: object
-            required: true
-            description: Input dataframe.
-          - name: quasi_idents
-            in: body
-            type: array
-            items:
-              type: string
-            required: true
-            description: Quasi-identifiers.
-          - name: sens_attr
-            in: body
-            type: array
-            items:
-              type: string
-            required: true
-            description: Sensitive attributes.
-          - name: t
-            in: body
-            type: number
-            required: true
-            description: Threshold t.
-          - name: k
-            in: body
-            type: number
-            required: true
-            description: Threshold k.
-          - name: l
-            in: body
-            type: number
-            required: true
-            description: Threshold l.
-        responses:
-          200:
-            description: Returns dataframe with privacy enforcement applied.
-        """
-        return enforce_privacy(df, quasi_idents, sens_attr, t, k, l)
-
     def _evaluate_and_update_context(self, df, quasi_idents, sens_attr):
-        """
-        Calculate P29 score and update context with results.
-        ---
-        tags:
-          - privacy-processing
-        parameters:
-          - name: df
-            in: body
-            type: object
-            required: true
-            description: Original dataframe.
-          - name: quasi_idents
-            in: body
-            type: array
-            items:
-              type: string
-            required: true
-            description: Quasi-identifiers.
-          - name: sens_attr
-            in: body
-            type: array
-            items:
-              type: string
-            required: true
-            description: Sensitive attributes.
-        responses:
-          200:
-            description: Context updated with P29 results.
-        """
-        res = P_29_score(df, quasi_idents, sens_attr)
-        p29, problems, reasons, k_anon, min_l, max_t, _ = res
+        """Score the kept rows with P29 and put the numbers on the page."""
+        p29, problems, reasons, k_anon, min_l, max_t, _ = P_29_score(
+            df, quasi_idents, sens_attr
+        )
+
+        def _safe(val):
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return 0.0
+            return round(f, 3) if math.isfinite(f) else 0.0
+
+        # Length of the half-circle gauge in the template (r = 65).
+        full_dash = 408.69
+
+        def _dash(val):
+            return round(max(0.0, min(1.0, _safe(val))) * full_dash, 2)
 
         self._update_context(
             {
-                "result": res,
-                "p29result": round(p29, 3),
-                "minlresult": round(min_l, 3),
-                "maxtresult": round(float(max_t), 3),
-                "k_anonresult": k_anon,
+                "p29result": _safe(p29),
+                "minlresult": _safe(min_l),
+                "maxtresult": _safe(max_t),
+                "dashArrayp29": _dash(p29),
+                "dashArrayminl": _dash(min_l),
+                "dashArraymaxt": _dash(max_t),
+                "k_anonresult": int(k_anon) if k_anon == k_anon else 0,
                 "reason_result": list(reasons)[:10],
-                "problems_result": list(problems)[:10],
+                "problems_result": [f"{row}: {msg}" for row, msg in list(problems)[:10]],
             }
         )
 

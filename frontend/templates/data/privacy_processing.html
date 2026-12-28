@@ -2,9 +2,50 @@
 {% block title %}FAIRMicrobiome | Privacy processing{% endblock %}
 {% block content %}
 <br>
+{% if not applied %}
+<h1>Privacy processing</h1>
+<p>Rows are grouped by their quasi-identifier values ({{ quasi_identifiers|join(', ') or 'none chosen' }}).
+   A whole group is removed if it is too small (k), too uniform in a sensitive attribute
+   ({{ sensitive_attributes|join(', ') or 'none chosen' }}) (l), or too different from the whole dataset (t).
+   Preview first: nothing is changed until you press Apply.</p>
+{% if error %}
+<div class="alert alert-danger" role="alert">{{ error }}</div>
+{% endif %}
+<form method="POST" action="{{ url_for('privacy_routes.privacy_processing') }}">{{ csrf_input() }}
+   <div class="row">
+      <div class="col-md-4 mb-3">
+         <label for="k" class="form-label"><strong>k, smallest group</strong> (whole number, 2 or more)</label>
+         <input type="number" class="form-control" id="k" name="k" min="2" step="1" required value="{{ k_value }}">
+         <div class="form-text">Every kept row shares its quasi-identifier values with at least k&minus;1 other rows, so a person hides among at least k. Many health-data guidelines use 5 or more.</div>
+      </div>
+      <div class="col-md-4 mb-3">
+         <label for="l" class="form-label"><strong>l, mixing</strong> (0 up to, not including, 1)</label>
+         <input type="number" class="form-control" id="l" name="l" min="0" max="0.999" step="any" required value="{{ l_value }}">
+         <div class="form-text">A group whose members all share one sensitive value gives that value away. Each group must score above l; 0 removes only such all-alike groups.</div>
+      </div>
+      <div class="col-md-4 mb-3">
+         <label for="t" class="form-label"><strong>t, closeness to everyone</strong> (0 up to, not including, 1)</label>
+         <input type="number" class="form-control" id="t" name="t" min="0" max="0.999" step="any" required value="{{ t_value }}">
+         <div class="form-text">A group where 90% have a disease, against 10% overall, makes membership revealing (that gap is 0.8). Groups further than t from the whole dataset are removed; lower is stricter.</div>
+      </div>
+   </div>
+   {% if preview %}
+   <div class="alert alert-info" role="alert">
+      <strong>What these settings remove (nothing changed yet):</strong><br>
+      Groups smaller than k={{ k_value }}: {{ preview.total - preview.kept_by_k }} of {{ preview.total }} rows<br>
+      Then too alike (l) or too unusual (t): {{ preview.kept_by_k - preview.kept_all }} more<br>
+      Rows left: {{ preview.kept_all }} of {{ preview.total }}
+   </div>
+   {% endif %}
+   <button type="submit" name="action" value="preview" class="btn btn-cancel-custom">Preview</button>
+   <button type="submit" name="action" value="apply" class="btn btn-primary-custom">Apply</button>
+   <a type="button" class="btn btn-cancel-custom" href="{{ url_for('data_generalization_routes.data_p29score') }}">Back</a>
+</form>
+{% else %}
 <h1>Updated P29-Score</h1>
 <div class="alert alert-success" role="alert">
-   Privacy processing succeeded! The updated P29-Score is displayed below.
+   Privacy processing done with k={{ k_value }}, l={{ l_value }}, t={{ t_value }}:
+   {{ preview.kept_all }} of {{ preview.total }} rows kept. The score below is for the kept rows.
 </div>
 <div id="p29result" data-p29result="{{ p29result }}"></div>
 <div id="minlresult" data-minl-result="{{ minlresult }}"></div>
@@ -145,7 +186,7 @@
          </h5>
          <div class="card-body" style="text-align: center;">
             <h1 class="display-3 text-muted-warm">
-               {{ result['Minimum k-anonymity'] }}
+               {{ k_anonresult }}
             </h1>
          </div>
          <div class="card-footer">
@@ -214,7 +255,13 @@
    </div>
 </div>
 <div class="alert alert-info d-flex justify-content-between align-items-center" style="margin-top: 1%;" role="alert">
-   <p>The dataset has a P29 value higher than 0.0, which means that it can be further processed in the differential privacy module. Press continue to initiate this proces. </p>
+   {% if p29result > 0.0 %}
+   <p>The kept rows have a P29 value above 0.0, so they can be processed further in the differential privacy module.</p>
    <a type="button" class="btn btn-primary-custom" href="/privacy/differential_privacy">Continue</a>
+   {% else %}
+   <p>The kept rows still have a P29 value of 0.0. Go back to the P29-Score page and choose stricter settings or other columns.</p>
+   <a type="button" class="btn btn-primary-custom" href="{{ url_for('data_generalization_routes.data_p29score') }}">Back</a>
+   {% endif %}
 </div>
+{% endif %}
 {% endblock %}
