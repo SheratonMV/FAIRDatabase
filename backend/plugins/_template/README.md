@@ -106,7 +106,7 @@ are refused.
 ## FAIR / GDPR notes
 
 - `example_runs` carries `id`, `owner_id` (→ `auth.users`), `created_at`,
-  `updated_at` — the required columns (guide §7).
+  `updated_at` — the columns every plugin table must have.
 - Every mutation calls `kernel.audit.record(...)` inside the same transaction.
 - `DELETE /runs/<id>` provides right-to-erasure. If you add uploaded
   artifacts, the delete route must also remove the blob via
@@ -114,4 +114,17 @@ are refused.
 - If your plugin derives a dataset, store the privacy parameters (k, l, t,
   p29, DP ε) alongside the data, not in session.
 
-See `docs/PLUGIN_GUIDE.md` for the full contract.
+## Pull requests
+
+A plugin PR changes only files inside `backend/plugins/<your_plugin>/`.
+
+If the plugin needs something outside that folder (a new `kernel.*` function, a
+change to `src/`, shared SQL, `Dockerfile`, `backend/requirements.txt`, the
+frontend layout), open that change as its **own core PR first**, with its own
+tests and a short note on which plugin needs it and why. The plugin PR follows
+once the core PR is merged.
+
+Why: core changes affect every user and every plugin, so they get reviewed on
+their own, not hidden inside a large plugin diff. Prefer adding to `kernel.*`
+over changing `src/`, so the next plugin can use the same thing without touching
+core again.
