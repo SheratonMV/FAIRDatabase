@@ -1,0 +1,48 @@
+{% extends "dashboard/layout.html" %}
+
+{% block title %}Sensitive data{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-3">Sensitive data</h1>
+<p class="text-muted">
+  Encrypted columns are stored separately. Open them with the fairseal tool on your own computer;
+  the server stores only ciphertext and wrapped dataset keys.
+</p>
+<div class="table-responsive">
+  <table class="table table-sm align-middle">
+    <thead>
+      <tr>
+        <th>Dataset</th>
+        <th>Sensitive columns</th>
+        <th>Key version</th>
+        <th>Approved key holders</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for dataset in datasets %}
+      <tr>
+        <td><code>{{ dataset.table }}</code>
+          {% if dataset.key_changed %}<br><span class="text-warning">Key changed; give access again.</span>{% endif %}
+          {% if dataset.rotation_required %}<br><span class="text-warning">Access removed; rotate recommended.</span>{% endif %}
+        </td>
+        <td>{{ dataset.column_names|join(", ") }}</td>
+        <td>{{ dataset.key_version }}</td>
+        <td>
+          {% for holder in dataset.access %}
+          <div class="small">
+            <code>{{ holder.recipient_id }}</code>
+            {% if holder.is_owner %}<span class="badge bg-secondary">owner</span>{% endif %}
+            {% if holder.fingerprint %}<br><span class="text-muted">{{ holder.fingerprint }}</span>{% endif %}
+          </div>
+          {% else %}
+          <span class="text-muted">No locked keys</span>
+          {% endfor %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="text-muted">No restricted datasets are visible to you.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
