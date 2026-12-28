@@ -377,14 +377,17 @@ def pg_insert_metadata(cur, schema, table_name, main_table, description, origin,
         sql.SQL("""
         INSERT INTO {schema}.metadata_tables (table_name, main_table,
           description, origin, owner_id)
-        VALUES (%s, %s, %s, %s, %s);
+        VALUES (%s, %s, %s, %s, %s)
+        RETURNING id;
         """).format(schema=schema_id),
         (table_name, main_table, description, origin, owner_id),
     )
+    return cur.fetchone()[0]
 
 
 def pg_insert_data_rows(
-    cur, schema, table_name, patient_col, rows, columns, chunk_index
+    cur, schema, table_name, patient_col, rows, columns, chunk_index,
+    source_columns=None,
 ):
     """
     Insert chunked rows into the corresponding PostgreSQL data table.
@@ -424,8 +427,11 @@ def pg_insert_data_rows(
         required: true
         description: Current chunk index (zero-based).
     """
-    col_start = chunk_index * 1200
-    col_end = col_start + len(columns)
+    if source_columns is None:
+        col_start = chunk_index * 1200
+        col_end = col_start + len(columns)
+    else:
+        source_indexes = [source_columns.index(column) for column in columns]
     clean_cols = [_clean_identifier(c) for c in columns]
     col_ids = sql.SQL(", ").join(sql.Identifier(c) for c in clean_cols)
     placeholders = sql.SQL(", ").join(sql.Placeholder() for _ in clean_cols)
@@ -448,7 +454,13 @@ def pg_insert_data_rows(
         if len(row) < 2:
             continue
         patient_hash = sha256(row[0].encode()).hexdigest()
-        values = row[1:][col_start:col_end]
+        if source_columns is None:
+            values = row[1:][col_start:col_end]
+        else:
+            try:
+                values = [row[1 + index] for index in source_indexes]
+            except IndexError:
+                continue
         if len(values) != len(clean_cols):
             continue
         cur.execute(insert_query, [patient_hash] + values)

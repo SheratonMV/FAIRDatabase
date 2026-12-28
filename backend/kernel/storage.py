@@ -1,7 +1,7 @@
 """Supabase Storage wrapper for plugin blobs. See ``docs/PLUGIN_GUIDE.md`` §2, §3.
 
 Plugins never touch ``supabase_extension.client`` directly. ``upload_stream``,
-``signed_url`` and ``delete_object`` enforce two boundaries:
+``signed_url``, ``download_object`` and ``delete_object`` enforce two boundaries:
 
   1. **Bucket ownership.** Inside a plugin request, the bucket must start with
      the calling plugin's ``"<name>-"`` prefix (set by the loader's
@@ -24,6 +24,7 @@ from kernel.context import current_plugin
 __all__ = [
     "upload_stream",
     "signed_url",
+    "download_object",
     "delete_object",
     "split_path",
     "register_bucket",
@@ -111,6 +112,25 @@ def signed_url(storage_path, ttl=DEFAULT_SIGNED_URL_TTL):
             key, ttl,
         )
         return resp.get("signedURL") or resp.get("signed_url")
+    except PermissionError:
+        raise
+    except Exception:
+        return None
+
+
+def download_object(storage_path):
+    """Return the bytes stored at ``storage_path``, or ``None`` on failure.
+
+    For handing a blob to a client through Flask itself. A signed URL points at
+    the storage address Flask uses, which in Docker is an internal host name
+    (``kong:8000``) that a user's own computer cannot reach.
+    """
+    try:
+        bucket, key = split_path(storage_path)
+        if not bucket or not key:
+            return None
+        _assert_plugin_owns(bucket)
+        return supabase_extension.client.storage.from_(bucket).download(key)
     except PermissionError:
         raise
     except Exception:

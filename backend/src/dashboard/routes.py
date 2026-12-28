@@ -32,6 +32,7 @@ from src.exceptions import GenericExceptionHandler
 from src.auth.decorators import login_required
 from io import BytesIO
 from psycopg2 import sql
+from werkzeug.utils import secure_filename
 
 
 import os
@@ -85,6 +86,14 @@ def dashboard():
     )
 
 
+def _upload_chunks(columns):
+    if "_fairseal_row" not in columns:
+        return file_chunk_columns(columns, 1200)
+    other_columns = [column for column in columns if column != "_fairseal_row"]
+    chunks = file_chunk_columns(other_columns, 1199)
+    return [["_fairseal_row"] + chunk for chunk in (chunks or [[]])]
+
+
 @routes.route("/upload", methods=["GET", "POST"])
 @login_required("admin", "curator")
 def upload():
@@ -136,25 +145,37 @@ def upload():
             header, rows = lines[0], lines[1:]
             if len(header) < 2:
                 return jsonify({"status": "error", "message": "CSV must have at least two columns (a patient ID column and one data column)."}), 400
+            if header[0] == "_fairseal_row":
+                header = [header[1], header[0]] + header[2:]
+                rows = [[row[1], row[0]] + row[2:] for row in rows if len(row) >= 2]
             patient_col, columns = header[0], header[1:]
-            chunks = file_chunk_columns(columns, 1200)
+            chunks = _upload_chunks(columns)
             main_table = filename.rsplit(".", 1)[0]
             schema = "fd"
             # created a new schema called _fd to store the uploaded datasets. Realtime can not be used anymore due to restrictions with supabase
 
 
+            tables = []
             with conn.cursor() as cur:
                 pg_ensure_schema_and_metadata(cur, schema)
                 for i, chunk in enumerate(chunks):
                     table = f"{main_table}_p{i+1}"
                     pg_create_data_table(
                         cur, schema, table, chunk, patient_col)
-                    pg_insert_metadata(
+                    dataset_id = pg_insert_metadata(
                         cur, schema, table, main_table, description, origin,
                         owner_id=g.user,
                     )
-                    pg_insert_data_rows(cur, schema, table,
-                                        patient_col, rows, chunk, i)
+                    tables.append({"id": dataset_id, "table_name": table})
+                    if "_fairseal_row" in columns:
+                        pg_insert_data_rows(
+                            cur, schema, table, patient_col, rows, chunk, i,
+                            source_columns=columns,
+                        )
+                    else:
+                        pg_insert_data_rows(
+                            cur, schema, table, patient_col, rows, chunk, i
+                        )
 
             conn.commit()
 
@@ -162,7 +183,14 @@ def upload():
                 current_app.config["UPLOAD_FOLDER"], filename))
 
             # show that it is uploaded succesfully
-            return jsonify({"status": "success", "message": f"Dataset '{main_table}' uploaded successfully! {len(chunks)} table(s) created."}), 200
+            return jsonify({
+                "status": "success",
+                "message": f"Dataset '{main_table}' uploaded successfully! {len(chunks)} table(s) created.",
+                "main_table": main_table,
+                "tables": [item["table_name"] for item in tables],
+                "table_details": tables,
+                "dataset_ids": [item["id"] for item in tables],
+            }), 200
 
         except Exception:
             conn.rollback()
@@ -170,6 +198,45 @@ def upload():
             return jsonify({"status": "error", "message": "Upload failed. Check that the file is a valid CSV and try again."}), 400
 
     return render_template("/dashboard/upload.html", user_email=user_email)
+
+
+@routes.route("/datasets/<table>/csv", methods=["GET"])
+@routes.route("/datasets/<table>/raw", methods=["GET"])
+@login_required("admin", "curator", "accessor")
+def dataset_csv(table):
+    conn = g.db
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM _fd.metadata_tables WHERE table_name = %s LIMIT 1",
+                (table,),
+            )
+            if cur.fetchone() is None:
+                raise GenericExceptionHandler("Dataset not found.", status_code=404)
+            try:
+                assert_can_read_table(cur, table, g.user, g.role)
+            except PermissionError:
+                raise GenericExceptionHandler("Forbidden.", status_code=403)
+            cur.execute(
+                sql.SQL("SELECT * FROM {}.{}").format(
+                    sql.Identifier("_fd"), sql.Identifier(table)
+                )
+            )
+            columns = [description[0] for description in cur.description]
+            rows = cur.fetchall()
+    except GenericExceptionHandler:
+        raise
+    except Error:
+        conn.rollback()
+        _log.exception("raw dataset download failed")
+        raise GenericExceptionHandler("Dataset download failed.", status_code=500)
+    frame = pd.DataFrame(rows, columns=columns)
+    csv_buffer = BytesIO()
+    frame.to_csv(csv_buffer, index=False)
+    response = make_response(csv_buffer.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = f"attachment; filename={secure_filename(table) or 'dataset'}.csv"
+    return response
 
 
 @routes.route("/display", methods=["GET", "POST"])

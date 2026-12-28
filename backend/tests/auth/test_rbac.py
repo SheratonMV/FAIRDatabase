@@ -34,6 +34,7 @@ PROTECTED_ROUTES = [
     ("/dashboard/upload",       "GET",  ("admin", "curator")),
     ("/dashboard/update",       "GET",  ("admin", "curator")),
     ("/dashboard/search",       "GET",  ("admin", "curator", "accessor")),
+    ("/dashboard/datasets/some_table/raw", "GET", ("admin", "curator", "accessor")),
     ("/data/data_generalization", "GET", ("admin", "curator")),
     ("/admin/users",            "GET",  ("admin",)),
     ("/visualization/dataset/some_table", "GET", ("admin", "curator", "accessor")),
