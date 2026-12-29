@@ -57,7 +57,8 @@ html = D.renderTab("time");
 assert.ok(/<path d="M/.test(html), "line of regions over time");
 assert.strictEqual(D.defaultRegionColumn(), "regions_AA");
 assert.ok(/<option value="regions_AA" selected>/.test(html), "regions_AA is the default Y");
-assert.ok(/regions_total adds annotators together/.test(html), "note on the time series");
+assert.ok(/Regions \(all annotators\) adds annotators together/.test(html), "note on the time series");
+assert.ok(/<option value="regions_AA" selected>Regions \(annotator AA\)</.test(html) && /<option value="treatment_norm" selected>Treatment</.test(html), "readable names in both selectors");
 {
   const scatter = D.renderTab("scatter");
   assert.ok(/data-ui="scatterX"><option value="[^"]*"[^>]*>[\s\S]*?<option value="regions_AA" selected>/.test(scatter), "regions_AA is the default X");
@@ -140,14 +141,16 @@ assert.ok(!/Expected columns/.test(D.renderTab("overview")));
 assert.strictEqual(D.tabLabel(D.TABS[3]), "Values per group");
 assert.ok(/This dataset has no time column/.test(D.renderTab("time")));
 
-// 4. Without any image-derived value: images per well over time.
+// 4. Without region columns: the time series starts with the first numeric column.
 const plain = COLUMNS.filter(c => !c.startsWith("regions_"));
 const keep = COLUMNS.map((c, i) => (c.startsWith("regions_") ? -1 : i)).filter(i => i >= 0);
 D.load({ columns: plain, rows: rows.map(r => keep.map(i => r[i])), name: "no regions", layout: LAYOUT });
 checkAll("no regions");
-assert.ok(/images per well/.test(D.renderTab("time")));
+html = D.renderTab("time");
+assert.ok(/<option value="concentration" selected>/.test(html) && !/<option value="regions_/.test(html));
+assert.ok(/Concentration has several units here \(nM, ng\/mL\)/.test(html), "mixed units are reported");
 
-// Without region columns: no Annotation status tab; a time column keeps Time series.
+// Without region columns: no Annotation status tab; a numeric column keeps Time series.
 const noRegionTabs = D.shownTabs().map(t => t[0]);
 assert.ok(noRegionTabs.includes("time") && !noRegionTabs.includes("annot"), `tabs: ${noRegionTabs}`);
 D.S.tab = "annot";
@@ -184,7 +187,109 @@ D.load({ columns: COLUMNS, rows: rows.map((r, i) => (i === 2 ? r.map((v, j) => (
   images, annotations, wells_without_images: [], info: {}, name: "channels", layout: LAYOUT });
 assert.ok(/data-ui="imgChannel"/.test(D.renderTab("images")), "a Channel selector for two channels");
 
-// 6. Optional: a generated dashboard and another file.
+// 6. The time series plots any numeric column over time.
+{
+  const AREA = "segmented_area_um2";
+  const timeTab = () => D.shownTabs().some(t => t[0] === "time");
+  const values = () => [...D.renderTab("time").match(/data-ui="timeY">([\s\S]*?)<\/select>/)[1].matchAll(/<option value="([^"]*)"( selected)?>/g)].map(m => m[1] + (m[2] ? "*" : "")).join();
+  const head = ["experiment", "vid", "well", "timepoint_minutes", "day", "treatment_norm"];
+  // Two wells per treatment, at 0 and 1 day. Well A1 has two images on day 1.
+  const base = [["A1", 0, "ctrl"], ["A1", 1440, "ctrl"], ["A1", 1440, "ctrl"], ["A2", 0, "ctrl"], ["A2", 1440, "ctrl"], ["B1", 0, "drug"], ["B1", 1440, "drug"], ["B2", 0, "drug"], ["B2", 1440, "drug"]]
+    .map(([w, m, t]) => ["E", "1", w, String(m), String(m / 1440), t]);
+  const area = ["100", "200", "400", "200", "500", "100", "90", "300", "110"];
+  const count = ["1", "2", "2", "3", "4", "", "", "", ""];
+  const show = (extra, layout = {}) => {
+    D.load({ columns: [...head, ...extra.map(e => e[0])], rows: base.map((r, i) => [...r, ...extra.map(e => e[1][i])]), name: "series", layout: { ...LAYOUT, column_units: { [AREA]: "µm²" }, column_labels: { ...LAYOUT.column_labels, [AREA]: "Spheroid area" }, ...layout } });
+    checkAll("series");
+  };
+  const none = area.map(() => "");
+
+  // Area only: the tab is there, although nothing is annotated.
+  show([[AREA, area], ["regions_AA", none]]);
+  assert.ok(timeTab(), "area only: the tab is shown");
+  assert.strictEqual(values(), `${AREA}*`, "no times and no empty column to choose");
+  let page = D.renderTab("time");
+  assert.ok(page.includes(">Spheroid area (µm²)</text>"), "axis label with the unit");
+  assert.ok(page.includes(`<option value="${AREA}" selected>Spheroid area</option>`), "readable name in the selector");
+  assert.ok(page.includes("<th>Treatment</th><th>Day</th><th>Median Spheroid area (µm²)</th>"));
+  assert.ok(!/region count|regions_total/.test(page));
+  assert.strictEqual((page.match(/<path class="faint"/g) || []).length, 4, "one faint line per well");
+  assert.ok(page.lastIndexOf('class="faint"') < page.indexOf('stroke-width="2" stroke-linejoin'), "medians are drawn over the wells");
+  assert.ok(/data-tip="E · VID 1 · A1\nctrl"/.test(page), "a faint line names its well");
+  // Day 1, ctrl: A1 is the mean of 200 and 400, A2 is 500. The next file tells a median
+  // of wells from a median of images.
+  assert.ok(page.includes(`ctrl\nday 1\nmedian Spheroid area (µm²): 400\n3 images, 2 wells`), "median of wells");
+  assert.ok(page.includes(`drug\nday 1\nmedian Spheroid area (µm²): 100\n2 images, 2 wells`));
+  show([[AREA, ["1", "10", "10", "1", "90", "", "", "", ""]]]);
+  assert.ok(D.renderTab("time").includes(`median Spheroid area (µm²): 50\n3 images, 2 wells`), "a well with two images counts once");
+
+  // Regions only, both, and the config's default.
+  show([["regions_AA", count]]);
+  assert.ok(timeTab());
+  assert.strictEqual(values(), "regions_AA*");
+  assert.ok(/Only annotated images have a region count/.test(D.renderTab("time")));
+  show([[AREA, area], ["regions_AA", count]]);
+  assert.strictEqual(values(), `${AREA},regions_AA*`, "a region count goes first");
+  D.S.ui.timeY = AREA;
+  assert.ok(D.renderTab("time").includes("<h3>Spheroid area (µm²) over time</h3>"), "the selector changes the chart");
+  show([[AREA, area], ["regions_AA", count]], { time_series: { default: AREA } });
+  assert.strictEqual(values(), `${AREA}*,regions_AA`, "the config's default goes before the region count");
+  show([[AREA, none], ["regions_AA", count]], { time_series: { default: AREA } });
+  assert.strictEqual(values(), "regions_AA*", "an empty default column is passed over");
+  // The preferred annotator has nothing: another one's count, not the first other column.
+  show([[AREA, area], ["regions_AA", none], ["regions_BB", count]]);
+  assert.strictEqual(values(), `${AREA},regions_BB*`);
+
+  // Without a default and a region count: a column that never changes within a well over
+  // time is passed over as the start, but stays in the list.
+  const dose = base.map(r => (r[2] < "B" ? "10" : "50"));
+  show([["dose", dose], [AREA, area]]);
+  assert.strictEqual(values(), `dose,${AREA}*`, "a dose that differs only between wells is passed over");
+  show([["dose", dose], [AREA, area]], { time_series: { default: "dose" } });
+  assert.strictEqual(values(), `dose*,${AREA}`, "the config's choice is kept, also when constant");
+  show([["dose", dose], ["regions_AA", area.map(() => "2")], [AREA, area]]);
+  assert.strictEqual(values(), `dose,regions_AA*,${AREA}`, "a region count goes first, also when constant");
+  show([["dose", dose], ["plate", area.map(() => "3")]]);
+  assert.strictEqual(values(), "dose*,plate", "nothing changes over time: the first one");
+  // A1 differs between its two images of day 1, and has no other time: no change over time.
+  D.load({ columns: [...head, "spread", AREA], rows: [["E", "1", "A1", "1440", "1", "ctrl", "1", ""], ["E", "1", "A1", "1440", "1", "ctrl", "2", ""], ["E", "1", "A2", "0", "0", "ctrl", "", "5"], ["E", "1", "A2", "1440", "1", "ctrl", "", "6"]], name: "spread", layout: LAYOUT });
+  assert.strictEqual(values(), `spread,${AREA}*`);
+
+  // Readable names: two columns with one name stay apart, a unit is not repeated, text is escaped.
+  const named = (labels, units = {}) => { show([[AREA, area], ["other", area]], { column_labels: labels, column_units: units }); return D.renderTab("time"); };
+  page = named({ [AREA]: "Area", other: "Area" });
+  assert.ok(page.includes(`>Area [${AREA}]</option>`) && page.includes(">Area [other]</option>"));
+  assert.ok(named({ [AREA]: "Disc area in mm2" }, { [AREA]: "mm2" }).includes("<h3>Disc area in mm2 over time</h3>"));
+  page = named({ [AREA]: "<b>x</b>" });
+  assert.ok(!page.includes("<b>x</b>") && page.includes("<h3>&lt;b&gt;x&lt;/b&gt; over time</h3>"));
+  assert.ok(named({}).includes(`<h3>${AREA} over time</h3>`), "no label: the column's own name");
+
+  // No numeric column, no value at a known time, or no time column: no tab.
+  show([["note", area.map(() => "text")]]);
+  assert.ok(!timeTab(), "no numeric column: no tab");
+  assert.ok(/no numeric column to plot over time/.test(D.renderTab("time")));
+  show([[AREA, area]], { time: [] });
+  assert.ok(!timeTab(), "no time column: no tab");
+  D.load({ columns: [...head, AREA], rows: [["E", "1", "A1", "", "", "ctrl", "5"], ["E", "1", "A1", "0", "0", "ctrl", ""]], name: "never together", layout: LAYOUT });
+  assert.ok(!timeTab(), "values only without a time: no tab");
+
+  // One time point: a faint dot, because a line needs two. A value that is no number is reported.
+  D.load({ columns: [...head, AREA], rows: [["E", "1", "A1", "0", "0", "ctrl", "5"], ["E", "1", "A2", "0", "0", "ctrl", "7"], ["E", "1", "A3", "0", "0", "ctrl", "n/a"]], name: "single", layout: LAYOUT });
+  page = D.renderTab("time");
+  assert.strictEqual((page.match(/<circle class="faint"/g) || []).length, 2);
+  assert.ok(/1 image left out: the value is not a number/.test(page));
+  assert.ok(page.includes(`>${AREA}</text>`), "no unit known: the bare name");
+  // One unit in the unit column: on the axis.
+  D.load({ columns: [...head, "dose", "dose_unit"], rows: base.map(r => [...r, "5", "nM"]), name: "unit column", layout: { ...LAYOUT, units: { dose: "dose_unit" } } });
+  assert.ok(D.renderTab("time").includes(">dose (nM)</text>"));
+
+  // More points than a function call takes arguments.
+  const many = Array.from({ length: 200000 }, (_, i) => ["E", "1", `W${i % 2000}`, String(Math.floor(i / 2000) * 60), "", "ctrl", String(i % 97)]);
+  D.load({ columns: [...head, AREA], rows: many, name: "many", layout: LAYOUT });
+  assert.ok(D.renderTab("time").length > 1000);
+}
+
+// 7. Optional: a generated dashboard and another file.
 if (htmlArg) {
   const embedded = JSON.parse(page.split('id="embedded" type="application/json">')[1].split("</script>")[0]);
   D.load(embedded);

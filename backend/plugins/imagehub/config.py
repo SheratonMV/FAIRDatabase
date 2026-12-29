@@ -611,7 +611,7 @@ def _check_export(c, raw, refs):
 _DASHBOARD_KEYS = {
     "title", "group", "key", "label", "time", "channel", "units", "caption", "expected",
     "not_measured", "not_grouped", "colour_by", "compare_by", "values", "annotator", "tabs",
-    "sample_fields", "group_label",
+    "sample_fields", "group_label", "time_series",
 }
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 
@@ -650,6 +650,15 @@ def _check_dashboard(c, raw, refs, export_columns, excluded):
     for key in ("not_measured", "not_grouped", "colour_by", "compare_by", "values"):
         if key in d:
             c.text_list(d[key], f"dashboard.{key}")
+    if "time_series" in d:
+        path = "dashboard.time_series"
+        series = c.mapping(d["time_series"], path, {"default"})
+        if "default" in series:
+            name = column(series["default"], f"{path}.default")
+            # The page never offers these as a value, so the default would do nothing.
+            for key in ("time", "not_measured"):
+                if name in d.get(key, []):
+                    c.fail(f"{path}.default", f"{name!r} is in dashboard.{key}, so it cannot be plotted")
     if "label" in d:
         c.text(d["label"], "dashboard.label")
         for name in _PLACEHOLDER_RE.findall(d["label"]):

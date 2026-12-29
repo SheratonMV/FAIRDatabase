@@ -231,7 +231,7 @@ export:
           description: "File name as on the disk"
         - name: experiment
           from: group
-          description: "Experiment name from the metadata workbook, or else the folder name"
+          description: "Experiment, named as in the metadata workbook, or else as the folder"
         - name: vid
           from: image.vid
           description: "Video ID. For match_status 'inferred', taken from the experiment"
@@ -253,15 +253,15 @@ export:
           description: "timepoint_minutes / 1440"
         - name: channel
           from: image.channel
-          description: "Prefix in the file name (BF, Brightfield, PC, Phase), or else the file type"
+          description: "Channel, by the prefix in the file name (BF, Brightfield, PC, Phase), or else the file type"
         - name: channel_norm
           from: image.channel_norm
-          description: "channel with one name per channel: Brightfield is BF, Phase is PC"
+          description: "Normalised channel: Brightfield is BF, Phase is PC"
         - name: variant
           from: image.variant
-          description: "Suffix in the file name, for example masks"
+          description: "Variant, by the suffix in the file name, for example masks"
         - name: match_status
-          description: "matched, inferred (VID taken from the experiment), unmatched or ambiguous"
+          description: "Match status, one of matched, inferred (VID taken from the experiment), unmatched or ambiguous"
     - annotations: Annotations
     - title: Treatment
       columns:
@@ -279,10 +279,10 @@ export:
           # One spelling for a name written with a capital (Ibrutinib -> ibrutinib).
           - {lower_capitalised: {keep: [Bay]}}
           - dedupe
-          description: "Normalised treatment; combinations separated by ';'. ABT-199 is written as venetoclax"
+          description: "Treatment, normalised; combinations separated by ';'. ABT-199 is written as venetoclax"
         - name: concentration
           from: sample.concentration
-          description: "As written in the workbook; combinations follow the treatment order"
+          description: "Concentration, as written in the workbook; combinations follow the treatment order"
         - name: concentration_unit
           from: sample.concentration_unit
           only_if: sample.concentration
@@ -297,7 +297,7 @@ export:
           - {synonyms: {il-2/15/21/cpg: IL-2/15/21/CpG}}
           - {replace: {pattern: '^acd3/acd(\d+)$', with: 'aCD3/aCD\1'}}
           - {replace: {pattern: '^3t40', with: 3T40}}
-          description: "Normalised stimulation; combinations separated by ';'"
+          description: "Stimulation, normalised; combinations separated by ';'"
         - name: tissue
           from: sample.tissue
           description: "Tissue"

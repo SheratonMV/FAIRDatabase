@@ -42,7 +42,7 @@ not compile or a field that does not exist stops the app with the file and key n
 | `annotations` | VIA files: the annotator's label from the file name, and labels for nested zips |
 | `ui` | The query page: filters (select, exact text, or a range with a scale over a whole-number field or a `float` extra field), sort order, result columns, and the rows of the image page |
 | `export` | The export zip: the columns of `metadata.csv` in sections, each with a description for `README.txt`, the sheet column groups, header merges, free-text notes, and `exclude`: columns that never go in an export |
-| `dashboard` | The dashboard in the export, by `metadata.csv` column: which columns name a sample row and its label, the group, time and channel columns, units, the thumbnail caption, expected columns, default groups and values, the annotator shown first, and tab names |
+| `dashboard` | The dashboard in the export, by `metadata.csv` column: which columns name a sample row and its label, the group, time and channel columns, units, the thumbnail caption, expected columns, default groups and values, the column the time series starts with (`time_series.default`), the annotator shown first, and tab names |
 
 An entry of `images.archives` is a zip, `{zip: <path>, folder_level: N}`, or a folder
 of loose images, `{folder: <path>, folder_level: N}`; both paths are relative to the
@@ -610,7 +610,7 @@ file** also takes a `metadata.csv` or Excel file in that layout, without thumbna
 |---|---|
 | Overview | Counts per group, expected columns, missing values per column |
 | Images | Thumbnails per sample row with a time slider and annotation layers |
-| Time series | A region count over time, per condition |
+| Time series | Any numeric column over time: the median per condition, with each sample row as a faint line behind it |
 | Values per group | Any numeric column per group, one dot per sample row with the median |
 | Image vs values | Any two numeric columns, one dot per sample row. Click a dot for its images |
 | Annotation status | Annotated images and regions per group and annotator |
@@ -620,8 +620,28 @@ unless `dashboard.group_label` gives one: set it when `dashboard.group` is anoth
 column than the export's folders, e.g. `group: compound` with `group_label: compound`
 while the images are in one folder per plate.
 
-A tab with nothing to show is left out: Time series without a time column, Annotation
-status when no image has a region count.
+A tab with nothing to show is left out: Time series without a time column or without a
+numeric column that has values, Annotation status when no image has a region count.
+
+The time series first shows a region count if there is one, else the first numeric
+column that changes over time within a sample row (a dose repeated on every image does
+not). To start with another column, name it in the config:
+
+```yaml
+dashboard:
+  time_series:
+    default: segmented_area_um2   # a column of export.sections
+```
+
+If a file has no values in that column, the usual order applies. A sample row with
+several images at one time point counts once, with their mean. The axis shows the unit of
+an extra image field (`images.extra_fields.<field>.unit`), or the one in the column's
+`dashboard.units` column if all rows agree.
+
+This tab shows readable column names: the `label` of an extra image field, else the
+column's `description` in `export.sections` up to its first punctuation mark, else the
+column's own name. So start a description with a short name: `"Treatment, normalised;
+combinations separated by ';'"` shows as "Treatment".
 
 Which columns the page treats specially comes from the config's `dashboard` section,
 which the export puts in the page; the example config also renames two tabs to "Flow
