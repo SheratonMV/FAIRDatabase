@@ -1,8 +1,5 @@
 """Authentication form handlers for login and registration."""
 
-import time
-
-from supabase import AuthApiError, AuthWeakPasswordError, AuthRetryableError
 from flask import (
     session,
     request,
@@ -12,7 +9,15 @@ from flask import (
     flash,
     url_for,
 )
-from config import supabase_extension, get_db
+from config import get_db
+from src.auth.backends import (
+    AuthError,
+    AuthUnavailable,
+    InvalidCredentials,
+    UserExists,
+    WeakPassword,
+    get_auth_backend,
+)
 
 import logging
 _log = logging.getLogger(__name__)
@@ -78,15 +83,16 @@ class LoginHandler:
             flash("Email and password are required", "danger")
             return render_template("auth/login.html"), 400
         try:
-            signup_resp = supabase_extension.client.auth.sign_in_with_password(
-                {"email": self.email, "password": self.password}
-            )
-        except AuthApiError:
+            user_id = get_auth_backend().sign_in(self.email, self.password)
+        except InvalidCredentials:
             flash("Invalid email or password", "danger")
             return render_template("auth/login.html"), 400
+        except AuthUnavailable:
+            flash("Login is temporarily unavailable. Please try again shortly.", "danger")
+            return render_template("auth/login.html"), 503
 
         session["email"] = self.email
-        session["user"] = signup_resp.user.id
+        session["user"] = user_id
 
         return redirect(url_for("dashboard_routes.dashboard"))
 
@@ -107,40 +113,6 @@ class RegisterHandler:
         """
         self.email = request.form.get("email")
         self.password = request.form.get("password")
-
-    def _try_sign_up_with_retries(self, max_attempts=3, delay_seconds=2):
-        """
-        Attempt user registration via Supabase with retry mechanism.
-
-        ---
-        tags:
-        - auth
-        summary: Attempt to sign up a new user with retries on transient errors.
-        parameters:
-        - name: max_attempts
-            in: query
-            type: integer
-            required: false
-            description: Maximum number of retry attempts on transient errors.
-        - name: delay_seconds
-            in: query
-            type: integer
-            required: false
-            description: Seconds to wait between each retry attempt.
-        """
-        attempt = 0
-        while attempt < max_attempts:
-            try:
-                response = supabase_extension.client.auth.sign_up(
-                    {"email": self.email, "password": self.password}
-                )
-                return response
-            except AuthRetryableError:
-                attempt += 1
-                time.sleep(delay_seconds)
-            except Exception as e:
-                raise e
-        raise AuthRetryableError("Max retries exceeded.")
 
     def handle_auth(self):
         """
@@ -167,31 +139,25 @@ class RegisterHandler:
             return render_template("auth/register.html", email=self.email), 400
 
         try:
-            signup_resp = self._try_sign_up_with_retries()
-        except AuthWeakPasswordError as e:
+            user_id = get_auth_backend().sign_up(self.email, self.password)
+        except WeakPassword as e:
             flash(f"Registration failed. {str(e)}", "error")
             return render_template("auth/register.html", email=self.email), 400
-        except AuthApiError as e:
-            if e.code == "user_already_exists":
-                flash("An account with this email already exists.", "error")
-                return render_template("auth/register.html", email=self.email), 409
-            else:
-                flash(f"Registration failed: {e.message}", "error")
-            return render_template("auth/register.html", email=self.email), 400
-        except AuthRetryableError:
-            flash("Temporary issue with signup. Please try again shortly.", "error")
+        except UserExists:
+            flash("An account with this email already exists.", "error")
+            return render_template("auth/register.html", email=self.email), 409
+        except AuthUnavailable as e:
+            flash(str(e), "error")
             return render_template("auth/register.html", email=self.email), 503
+        except AuthError as e:
+            flash(f"Registration failed: {e}", "error")
+            return render_template("auth/register.html", email=self.email), 400
         except Exception:
             _log.exception("registration failed")
             flash("An unexpected error occurred during registration.", "error")
             return render_template("auth/register.html", email=self.email), 500
 
-        if signup_resp is None:
-            flash("Signup failed. Please try again later.", "error")
-            return render_template("auth/register.html", email=self.email), 500
-
-        new_user = getattr(signup_resp, "user", None)
-        if new_user is not None:
-            _ensure_default_role(getattr(new_user, "id", None))
+        if user_id:
+            _ensure_default_role(user_id)
 
         return redirect(url_for("auth_routes.login"))

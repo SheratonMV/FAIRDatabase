@@ -7,7 +7,7 @@ its template and performs the underlying DB / Supabase work.
 
 from flask import g, session
 
-from config import get_db, supabase_extension
+from config import get_db, portable_mode, supabase_extension
 
 import logging
 _log = logging.getLogger(__name__)
@@ -27,6 +27,10 @@ def list_supabase_users(client=None, page_size=200, max_pages=50):
     boot-time ``_bootstrap_admin``) can pass their own service-role client.
     Best-effort: returns an empty list if the admin API is unavailable.
     """
+    if client is None and portable_mode():
+        # No Supabase: accounts live in auth.users of the portable database.
+        from src.auth.backends import LocalAuth
+        return LocalAuth().list_users()
     if client is None:
         try:
             client = supabase_extension.client
@@ -84,6 +88,8 @@ class UserListHandler:
             "users": [],
             "allowed_roles": ALLOWED_ROLES,
             "current_user_id": session.get("user"),
+            # Portable mode has no sign-up page, so the admin adds accounts here.
+            "can_add_users": portable_mode(),
         }
 
     def load(self):
@@ -110,6 +116,33 @@ class UserListHandler:
     @property
     def ctx(self):
         return self._ctx
+
+
+class UserCreateHandler:
+    """Portable mode only: the admin creates an account with a starting
+    password and role, since there is no public sign-up page."""
+
+    def __init__(self, email, password, role):
+        self.email = (email or "").strip()
+        self.password = password or ""
+        self.role = (role or "").strip().lower()
+
+    def apply(self):
+        from src.auth.backends import AuthError, LocalAuth, normalise_email
+        if not portable_mode():
+            return False, "Accounts are created through Supabase on this install."
+        if self.role not in ALLOWED_ROLES:
+            return False, f"Unknown role: {self.role}"
+        try:
+            user_id = LocalAuth().create_user(self.email, self.password)
+        except AuthError as exc:
+            return False, str(exc)
+        # Reuses the role change so it is written to _fd.role_audit as well.
+        ok, msg = RoleAssignHandler(user_id, self.role).apply()
+        email = normalise_email(self.email)
+        if not ok:
+            return False, f"Account {email} created, but setting its role failed: {msg}"
+        return True, f"Account {email} created as {self.role}."
 
 
 class RoleAssignHandler:

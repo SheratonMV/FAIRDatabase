@@ -374,6 +374,18 @@ def bootstrap_plugin_buckets(app, plugins):
     if not declared:
         return
 
+    from config import portable_mode
+    if portable_mode():
+        # Portable mode: a bucket is a folder under FAIRDB_STORAGE_DIR.
+        from kernel import storage_local
+        for plugin_name, bucket in declared:
+            try:
+                storage_local.create_bucket(bucket.get("id"))
+            except Exception as exc:  # noqa: BLE001
+                app.logger.warning("Bucket folder %r (plugin %r) not created: %s",
+                                   bucket.get("id"), plugin_name, exc)
+        return
+
     url = app.config.get("SUPABASE_URL")
     service_key = app.config.get("SUPABASE_SERVICE_ROLE_KEY")
     if not url or not service_key:

@@ -13,7 +13,7 @@ from flask import (
 )
 
 from src.auth.decorators import login_required
-from .form import GrantsHandler, RoleAssignHandler, UserListHandler
+from .form import GrantsHandler, RoleAssignHandler, UserCreateHandler, UserListHandler
 
 
 routes = Blueprint("admin_routes", __name__)
@@ -24,6 +24,17 @@ routes = Blueprint("admin_routes", __name__)
 def users():
     handler = UserListHandler().load()
     return render_template("admin/users.html", **handler.ctx)
+
+
+@routes.route("/users", methods=["POST"])
+@login_required("admin")
+def add_user():
+    """Portable mode: create an account (email, starting password, role)."""
+    ok, msg = UserCreateHandler(
+        request.form.get("email"), request.form.get("password"), request.form.get("role"),
+    ).apply()
+    flash(msg, "success" if ok else "danger")
+    return redirect(url_for("admin_routes.users"))
 
 
 @routes.route("/users/<user_id>/role", methods=["POST"])

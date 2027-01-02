@@ -1,0 +1,74 @@
+# Portable mode (no Docker, no Supabase) on the three systems users run it on.
+# Installs with uv exactly as the readme tells users to, runs the portable
+# tests, then does a real `fairdb init` + `start` and logs in over HTTP.
+name: Portable mode
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install from the lock file
+        run: uv sync --locked --group dev
+
+      - name: Portable tests
+        run: uv run --group dev pytest backend/tests/portable -v --tb=short -c backend/pytest.ini --rootdir backend
+
+      # Federated-learning plugins need torch, which portable installs leave out.
+      - name: Existing tests (no services; integration tests skip)
+        run: >-
+          uv run --group dev pytest backend/tests backend/plugins -q --tb=short -m "not slow"
+          -c backend/pytest.ini --rootdir backend
+          --ignore=backend/plugins/horizontal_fl --ignore=backend/plugins/vertical_fl
+
+      - name: fairdb init + start + login
+        shell: bash
+        env:
+          FAIRDB_ADMIN_EMAIL: ci-admin@example.org
+          FAIRDB_ADMIN_PASSWORD: ci-password-long-enough
+        run: |
+          DATA="$RUNNER_TEMP/fairdb-data"
+          uv run fairdb --data-dir "$DATA" init
+          # Started with the project's Python, not `uv run`: a `uv run` left running
+          # holds uv's cache lock, and the setup-uv cleanup step then times out.
+          PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/Scripts/python.exe
+          "$PY" -c "import fairdb_portable; fairdb_portable.main()" --data-dir "$DATA" start --port 5077 \
+            > "$RUNNER_TEMP/start.log" 2>&1 &
+          APP_PID=$!
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:5077/auth/login > /dev/null && break; sleep 2; done
+          uv run python - <<'PY'
+          import re, requests
+          B = "http://127.0.0.1:5077"; s = requests.Session()
+          t = re.search(r'name="csrf_token" value="([^"]+)"', s.get(B + "/auth/login").text).group(1)
+          r = s.post(B + "/auth/login", allow_redirects=False, data={
+              "email": "ci-admin@example.org", "password": "ci-password-long-enough", "csrf_token": t})
+          assert r.status_code == 302 and r.headers["Location"].endswith("/dashboard/"), r.status_code
+          assert s.get(B + "/admin/users").status_code == 200
+          for page in ("/model/ui", "/imagehub/ui", "/sensitive/ui", "/visualization/"):
+              assert s.get(B + page).status_code == 200, page
+          print("login and plugin pages OK")
+          PY
+          uv run fairdb --data-dir "$DATA" backup
+          kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true
+          uv run fairdb --data-dir "$DATA" stop
+
+      - name: Server log
+        if: always()
+        shell: bash
+        run: cat "$RUNNER_TEMP/start.log" || true

@@ -1,0 +1,3 @@
+# imagehub reference files are compared byte for byte: never convert their line
+# endings on checkout (Windows would otherwise turn \n into \r\n).
+backend/plugins/imagehub/tests/golden/*.golden -text

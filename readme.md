@@ -23,6 +23,7 @@ Steps to set up and use the Microbiome FAIR Database locally.
   - [Database schemas](#database-schemas)
   - [Troubleshooting](#troubleshooting)
 - [Quick Start (Podman)](#quick-start-podman)
+- [Portable install (no Docker, no admin rights)](#portable-install-no-docker-no-admin-rights)
 - [Development Setup (Run Flask locally)](#development-setup-run-flask-locally)
 - [Running Tests](#running-tests)
 - [Setting Up RBAC for Your Institute](#setting-up-rbac-for-your-institute)
@@ -336,6 +337,54 @@ podman-compose up -d
 
 ---
 
+## Portable install (no Docker, no admin rights)
+
+Runs FAIRDatabase on one computer (Windows, macOS or Linux) without Docker,
+Supabase or administrator rights. It uses a private copy of Postgres that comes
+as a Python package, keeps accounts and uploaded files itself, and only accepts
+connections from the same computer (`127.0.0.1`).
+
+```bash
+# 1. Install uv once (a single program in your home folder; no admin rights)
+#    Linux / macOS:  curl -LsSf https://astral.sh/uv/install.sh | sh
+#    Windows:        powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+# 2. Get the code (git clone, or download and unzip the source zip), then in that folder:
+uv run fairdb init      # asks for the admin e-mail and a password (12+ characters)
+uv run fairdb start     # open http://127.0.0.1:5000 ; Ctrl+C stops app and database
+```
+
+The first `uv run` downloads Python and the packages listed in `uv.lock`
+(about 450 MB once installed).
+
+**Adding colleagues.** Portable mode has no sign-up page: `/auth/register` and the
+self-service registration described further down apply to the Docker setup only.
+The admin adds each person on **Admin → Users** with their e-mail, a starting
+password (12+ characters) and a role, then gives them the password in person.
+Without this, anyone who can open the app on that computer could make an account.
+
+| Command | What it does |
+|---|---|
+| `uv run fairdb start --open` | Start and open the browser; `--port 5050` if 5000 is taken |
+| `uv run fairdb status` | Where the data is, whether the database is running |
+| `uv run fairdb backup` | Database dump plus all files into `<data>/backups/<date>/` |
+| `uv run fairdb stop` | Stop the database if a crash left it running |
+| `uv run fairdb plugin enable horizontal_fl` | Install torch (large: a few hundred MB on Windows/macOS, several GB on Linux with its GPU libraries) and switch on federated learning (`vertical_fl` alike) |
+
+**Where the data lives.** Outside the code folder, so updating the code never
+touches it: `%LOCALAPPDATA%\FAIRDatabase` (Windows), `~/Library/Application
+Support/FAIRDatabase` (macOS), `~/.local/share/FAIRDatabase` (Linux). Use
+`--data-dir <folder>` on every command to keep it elsewhere. The folder holds
+`portable.env` with the app's secret key and the database password: do not
+share it, and keep backups as safe as the data itself.
+
+**Differences from the Docker setup.** No Supabase Studio, no edge functions
+(the visualisation maths runs in Flask instead; same numbers), no e-mail
+confirmation, single computer only. The two federated-learning plugins are
+off until you enable them. Portable and Docker installs keep separate data.
+
+---
+
 ## Running Tests
 
 ### Containerized tests (recommended)
@@ -485,7 +534,7 @@ docker compose exec db psql -U postgres -c \
 
 There are two patterns; pick whichever fits your institute:
 
-**Self-service (default).** Anyone can register at `http://localhost:5000/auth/register`. New accounts default to `visualizer` (catalog + aggregate stats only), so self-service is safe — they cannot reach raw data until an admin promotes them.
+**Self-service (default, Docker setup only).** Anyone can register at `http://localhost:5000/auth/register`. New accounts default to `visualizer` (catalog + aggregate stats only), so self-service is safe — they cannot reach raw data until an admin promotes them.
 
 **Closed registration.** Set `DISABLE_SIGNUP=true` in `backend/.env` and re-run `bash scripts/bootstrap.sh` then `docker compose up -d`. New users must then be created by an admin via Supabase Studio (`http://localhost:8000` → Authentication → Users → *Add user*). The dashboard password is whatever you set as `DASHBOARD_PASSWORD`.
 
@@ -604,7 +653,7 @@ If any of these collide with another service on the host, change the host-side p
 
 #### `/auth/logout` (**POST**) – Logs out and clears the session. Form field `csrf_token`. A GET returns 405.
 
-#### `/auth/register` (**POST**) – Registers a new user. Requires a JSON body with the following fields:
+#### `/auth/register` (**POST**) – Registers a new user (Docker setup only; portable mode has no sign-up). Requires a JSON body with the following fields:
 - `email` (string)
 - `username` (string)
 - `password` (string)
