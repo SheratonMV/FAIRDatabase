@@ -200,8 +200,12 @@ function uploadAndCloseForm() {
 
     // Disable close controls while upload is in progress
     $('#uploadModal .btn-close, #uploadModal .btn-cancel-custom').prop('disabled', true);
-    $('#uploadModal').data('bs.modal')._config.backdrop = 'static';
-    $('#uploadModal').data('bs.modal')._config.keyboard = false;
+    // Keep the dialog open until the server answers: clicking beside it or
+    // pressing Esc must not hide the progress bar mid-upload. Bootstrap 5 keeps
+    // the dialog object in its own registry, not in jQuery's .data().
+    var uploadModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('uploadModal'));
+    uploadModal._config.backdrop = 'static';
+    uploadModal._config.keyboard = false;
 
     $.ajax({
         url: '/dashboard/upload',

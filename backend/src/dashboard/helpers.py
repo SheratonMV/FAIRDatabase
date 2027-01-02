@@ -24,15 +24,39 @@ def _clean_identifier(name):
     return "".join(c for c in name if c.isalnum() or c == "_")
 
 
+def _registered_datasets(cur, tables):
+    """Keep only the tables an upload registered in ``metadata_tables``.
+
+    The ``_fd`` schema also holds the app's own bookkeeping (user_roles,
+    dataset_grants, audit logs, key wraps). Those are not datasets, so no role,
+    admin included, should see them in a dataset list. Before the first upload
+    ``metadata_tables`` does not exist yet, and there are no datasets.
+    """
+    tables = list(tables)
+    if not tables:
+        return []
+    cur.execute("SELECT to_regclass('_fd.metadata_tables')")
+    row = cur.fetchone()
+    if row is None or row[0] is None:
+        return []
+    cur.execute(
+        "SELECT table_name FROM _fd.metadata_tables WHERE table_name = ANY(%s)",
+        (tables,),
+    )
+    registered = {r[0] for r in cur.fetchall()}
+    return [t for t in tables if t in registered]
+
+
 def filter_owned_tables(cur, tables, user_id, role):
     """Restrict ``tables`` to those owned by ``user_id`` for non-admin callers.
 
     ``tables`` is an iterable of physical table names in the ``_fd`` schema.
-    Admins keep the full list. Curators get only tables whose
+    Admins keep every uploaded dataset in the list (but not the app's
+    bookkeeping tables). Curators get only tables whose
     ``metadata_tables.owner_id`` matches their uuid. Other roles get nothing.
     """
     if role == "admin":
-        return list(tables)
+        return _registered_datasets(cur, tables)
     if role != "curator" or not user_id:
         return []
     tables = list(tables)
@@ -89,13 +113,14 @@ def assert_can_modify_dataset(cur, dataset_id, user_id, role):
 def filter_readable_tables(cur, tables, user_id, role):
     """Restrict ``tables`` to those the caller is allowed to read row-level.
 
-    - admin           : everything in the input list
+    - admin           : every uploaded dataset in the input list (not the app's
+                        bookkeeping tables such as user_roles or dataset_grants)
     - curator         : tables they own
     - accessor        : tables they own OR have an explicit dataset_grants row for
     - visualizer/none : nothing (visualizers go through aggregate viz endpoints)
     """
     if role == "admin":
-        return list(tables)
+        return _registered_datasets(cur, tables)
     if not user_id:
         return []
     tables = list(tables)
