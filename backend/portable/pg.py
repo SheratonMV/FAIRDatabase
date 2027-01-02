@@ -58,8 +58,13 @@ def _run(args, **kw):
         except subprocess.CalledProcessError as exc:
             err.seek(0)
             out.seek(0)
-            exc.stderr = err.read() or out.read()
-            raise
+            text = (err.read() or out.read()).strip()
+            # CalledProcessError's message leaves out what the program said,
+            # which is the only part that explains the failure: put it in.
+            raise RuntimeError(
+                f"{Path(args[0]).stem} failed (exit {exc.returncode}): "
+                f"{text or 'no error text'}"
+            ) from exc
 
 
 def _refuse_root():
@@ -130,11 +135,11 @@ def start(pg_dir: Path, log_file: Path) -> None:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     try:
         _run([tool("pg_ctl"), "-D", str(pg_dir), "-l", str(log_file), "-w", "-t", "60", "start"])
-    except subprocess.CalledProcessError as exc:
+    except RuntimeError as exc:
         tail = ""
         if log_file.exists():
             tail = "\n".join(log_file.read_text(errors="replace").splitlines()[-15:])
-        raise RuntimeError(f"Postgres did not start.\n{exc.stderr}\n{tail}") from exc
+        raise RuntimeError(f"Postgres did not start.\n{exc}\n{tail}") from exc
 
 
 def stop(pg_dir: Path) -> None:
