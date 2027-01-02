@@ -32,12 +32,16 @@ export default async function handler(req: Request): Promise<Response> {
       // Authorization scope: which dataset tables may this caller see?
       const allowed = await readableTableNames(connection, caller)
 
-      // Get all tables in _fd schema (excluding metadata table)
+      // Only uploaded datasets count: a table is a dataset when the upload
+      // registered it in metadata_tables. The _fd schema also holds the app's
+      // own bookkeeping (user_roles, dataset_grants, audit logs, key wraps),
+      // whose names and sizes must never appear in the catalog.
       const tablesResult = await connection.queryObject(`
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = '_fd' AND table_name != 'metadata_tables'
-        ORDER BY table_name;
+        SELECT DISTINCT t.table_name
+        FROM information_schema.tables t
+        JOIN _fd.metadata_tables m ON m.table_name = t.table_name
+        WHERE t.table_schema = '_fd'
+        ORDER BY t.table_name;
       `)
 
       const tableStats = []
