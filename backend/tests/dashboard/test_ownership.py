@@ -9,13 +9,15 @@ import pytest
 from src.dashboard.helpers import (
     assert_can_modify_table,
     filter_owned_tables,
+    filter_readable_tables,
 )
 
 
 class FakeCursor:
     """Minimal cursor stub that answers queries against an in-memory list of
-    ``(table_name, owner_id)`` rows. Supports the two query shapes used by the
-    helpers under test.
+    ``(table_name, owner_id)`` rows. Supports the query shapes used by the
+    helpers under test, including the admin path's "which of these are
+    registered datasets" lookup.
     """
 
     def __init__(self, rows):
@@ -24,7 +26,12 @@ class FakeCursor:
 
     def execute(self, sql, params=()):
         sql_l = sql.lower()
-        if "table_name = any" in sql_l:
+        if "to_regclass" in sql_l:
+            self._result = [("_fd.metadata_tables",)]
+        elif "table_name = any" in sql_l and len(params) == 1:
+            (table_list,) = params
+            self._result = [(t,) for (t, _) in self._rows if t in table_list]
+        elif "table_name = any" in sql_l:
             owner_id, table_list = params
             self._result = [
                 (t,) for (t, oid) in self._rows
@@ -59,6 +66,17 @@ class TestFilterOwnedTables:
 
     def test_admin_sees_everything(self):
         out = filter_owned_tables(self.cur, self.all_tables, self.alice, "admin")
+        assert sorted(out) == sorted(self.all_tables)
+
+    def test_admin_does_not_see_bookkeeping_tables(self):
+        # user_roles and dataset_grants live in _fd but were never uploaded.
+        tables = self.all_tables + ["user_roles", "dataset_grants"]
+        out = filter_owned_tables(self.cur, tables, self.alice, "admin")
+        assert sorted(out) == sorted(self.all_tables)
+
+    def test_admin_readable_excludes_bookkeeping_tables(self):
+        tables = self.all_tables + ["user_roles", "sensitive_key_wraps"]
+        out = filter_readable_tables(self.cur, tables, self.alice, "admin")
         assert sorted(out) == sorted(self.all_tables)
 
     def test_curator_sees_only_own(self):

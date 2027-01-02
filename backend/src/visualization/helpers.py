@@ -68,16 +68,27 @@ def validate_table_exists(conn, table_name):
 def get_available_datasets(conn):
     """
     Get list of tables available for visualization.
+
+    Only uploaded datasets are listed: a table counts when the upload
+    registered it in ``metadata_tables``. The ``_fd`` schema also holds the
+    app's own bookkeeping (user_roles, dataset_grants, audit logs, key wraps),
+    whose names and sizes must never appear in the catalog. Same rule as the
+    ``get-dataset-stats`` edge function.
     """
     try:
         with conn.cursor() as cur:
+            # metadata_tables is created by the first upload; before that
+            # there are no datasets, and querying it would fail.
+            cur.execute("SELECT to_regclass('_fd.metadata_tables')")
+            if cur.fetchone()[0] is None:
+                return []
             cur.execute(
                 """
-                SELECT table_name
-                FROM information_schema.tables
-                WHERE table_schema = '_fd'
-                AND table_name != 'metadata_tables'
-                ORDER BY table_name
+                SELECT DISTINCT t.table_name
+                FROM information_schema.tables t
+                JOIN _fd.metadata_tables m ON m.table_name = t.table_name
+                WHERE t.table_schema = '_fd'
+                ORDER BY t.table_name
                 """
             )
 
@@ -113,4 +124,6 @@ def get_available_datasets(conn):
             return tables
     except Exception as e:
         current_app.logger.error(f"Error getting available datasets: {e}")
+        # A failed query leaves the request's connection unusable until rolled back.
+        conn.rollback()
         return []
