@@ -4,11 +4,51 @@ import requests
 from flask import current_app
 from psycopg2 import sql
 
+from config import get_db, portable_mode
+
+
+def fetch_edge_function_stats():
+    """Dataset statistics from the ``get-dataset-stats`` edge function, or
+    ``None`` so the caller falls back to querying the database directly.
+
+    Portable mode has no edge functions, so it goes straight to that fallback
+    instead of waiting for a connection that cannot succeed.
+    """
+    if portable_mode():
+        return None
+    try:
+        service_key = current_app.config['SUPABASE_SERVICE_ROLE_KEY']
+        edge_function_url = f"{current_app.config.get('SUPABASE_URL', 'http://localhost:8000')}/functions/v1/get-dataset-stats"
+        headers = {
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "application/json"
+        }
+        response = requests.post(edge_function_url, headers=headers, json={}, timeout=10)
+        if response.status_code == 200:
+            return response.json()
+        current_app.logger.warning(f"Edge Function returned status {response.status_code}")
+    except Exception as e:
+        current_app.logger.warning(f"Edge Function call failed: {e}")
+    return None
+
 
 def call_visualization_edge_function(table_name, row_limit=50, column_limit=10, metric='bray_curtis', pseudocount=1.0):
     """
     Call Supabase Edge Function to generate visualization output.
+
+    In portable mode the same numbers are computed here in Flask
+    (``compute.py``); errors come back in the edge function's shape.
     """
+    if portable_mode():
+        from .compute import VisualizationError, dataset_visualization
+        conn = get_db()
+        try:
+            return dataset_visualization(conn, table_name, row_limit, column_limit,
+                                         metric, pseudocount)
+        except VisualizationError as e:
+            conn.rollback()
+            return {"success": False, "error": str(e)}
     supabase_url = current_app.config.get("SUPABASE_URL", "http://localhost:8000")
     edge_function_url = f"{supabase_url}/functions/v1/get-dataset-visualization"
 

@@ -38,7 +38,9 @@
                         <div class="row mb-3">
                            <div class="col-sm-9 offset-sm-3">
                               <input type="submit" value="Login" class="btn btn-primary-custom">
+                              {% if signup_open %}
                               <a href="/auth/register" class="btn btn-cancel-custom">Register</a>
+                              {% endif %}
                            </div>
                         </div>
                      </form>

@@ -17,6 +17,7 @@ from src.auth.decorators import login_required
 from src.dashboard.helpers import assert_can_read_table
 from .helpers import (
     call_visualization_edge_function,
+    fetch_edge_function_stats,
     validate_table_exists,
     get_available_datasets
 )
@@ -35,30 +36,7 @@ def visualization():
     stats_data = None
     error_message = None
 
-    try:
-        # call the Supabase Edge Function
-        service_key = current_app.config['SUPABASE_SERVICE_ROLE_KEY']
-        edge_function_url = f"{current_app.config.get('SUPABASE_URL', 'http://localhost:8000')}/functions/v1/get-dataset-stats"
-        headers = {
-            "Authorization": f"Bearer {service_key}",
-            "apikey": service_key,
-            "Content-Type": "application/json"
-        }
-
-        response = requests.post(
-            edge_function_url,
-            headers=headers,
-            json={},
-            timeout=10
-        )
-
-        if response.status_code == 200:
-            stats_data = response.json()
-        else:
-            current_app.logger.warning(f"Edge Function returned status {response.status_code}")
-
-    except requests.exceptions.RequestException as e:
-        current_app.logger.warning(f"Edge Function call failed: {e}")
+    stats_data = fetch_edge_function_stats()
 
     # Fallback: query DB directly if edge function failed
     if not stats_data:
@@ -156,27 +134,7 @@ def dataset_visualization(table_name):
         return redirect(url_for('visualization_routes.visualization'))
 
     # get dataset statistics for the form
-    stats_data = None
-    try:
-        service_key = current_app.config['SUPABASE_SERVICE_ROLE_KEY']
-        edge_function_url = f"{current_app.config.get('SUPABASE_URL', 'http://localhost:8000')}/functions/v1/get-dataset-stats"
-        headers = {
-            "Authorization": f"Bearer {service_key}",
-            "apikey": service_key,
-            "Content-Type": "application/json"
-        }
-
-        stats_response = requests.post(
-            edge_function_url,
-            headers=headers,
-            json={},
-            timeout=10
-        )
-
-        if stats_response.status_code == 200:
-            stats_data = stats_response.json()
-    except Exception as e:
-        current_app.logger.warning(f"Could not fetch stats from edge function: {e}")
+    stats_data = fetch_edge_function_stats()
 
     # Fallback: query DB directly if edge function failed
     if not stats_data:

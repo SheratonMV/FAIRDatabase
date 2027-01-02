@@ -1,17 +1,23 @@
 from pathlib import Path
 from dotenv import load_dotenv
-load_dotenv(Path(__file__).resolve().parent / ".env")
-
-# quick one-time debug
 import os
-# print("DEBUG SUPABASE_URL =", os.getenv("SUPABASE_URL"))
-# print("DEBUG SUPABASE_KEY/ANON =", (os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "")[:15])
 
 
-# from dotenv import load_dotenv
+def portable_mode() -> bool:
+    """True when running without Supabase (``FAIRDB_MODE=portable``).
 
-load_dotenv()
-# import os
+    Set by ``uv run fairdb start`` (``portable/cli.py``) before this module is
+    imported. Docker / Supabase installs leave it unset and nothing changes.
+    """
+    return os.getenv("FAIRDB_MODE", "supabase").strip().lower() == "portable"
+
+
+# backend/.env holds the Docker / Supabase settings. Portable mode gets every
+# setting from its own portable.env (loaded by the launcher), so it must not
+# pick up stray values (SUPABASE_URL, ADMIN_EMAIL, ...) from here.
+if not portable_mode():
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+    load_dotenv()
 
 import psycopg2
 
@@ -97,6 +103,10 @@ class Config:
     POSTGRES_DB_NAME = os.getenv("POSTGRES_DB_NAME")
     # Demo API rate limiting
     DEMO_RATE_LIMIT = os.getenv("DEMO_RATE_LIMIT", "100 per hour")
+    # Where rate-limit counters live. In memory (the default flask-limiter
+    # already used) is right for one process; set e.g. redis://... when
+    # running several workers. Named here so the startup warning is not shown.
+    RATELIMIT_STORAGE_URI = os.getenv("RATELIMIT_STORAGE_URI", "memory://")
     # Portal origin for CORS
     PORTAL_ORIGIN = os.getenv("PORTAL_ORIGIN", "http://localhost:3000")
 
@@ -172,6 +182,13 @@ class Supabase:
         Lazily initialize the Supabase client and return it. This client is used for interacting with Supabase's
         REST API and Auth services.
         """
+        if portable_mode():
+            # Every Supabase call has a portable stand-in (src/auth/backends.py,
+            # kernel/storage_local.py). Reaching this line means one was missed.
+            raise RuntimeError(
+                "Supabase client used in portable mode; route this call through "
+                "src.auth.backends or kernel.storage instead."
+            )
         if "supabase_client" not in g:
             url = current_app.config["SUPABASE_URL"]
             key = current_app.config.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -287,8 +304,8 @@ def require_strong_secret_key(app):
 
 
 def load_settings(app):
-    # Load .env
-    load_dotenv(Path(__file__).resolve().parent / ".env")
+    if not portable_mode():
+        load_dotenv(Path(__file__).resolve().parent / ".env")
 
     app.config["SUPABASE_URL"] = (os.getenv("SUPABASE_URL") or "").strip()
     app.config["SUPABASE_SERVICE_ROLE_KEY"] = (

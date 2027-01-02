@@ -15,10 +15,14 @@ Plugins never touch ``supabase_extension.client`` directly. ``upload_stream``,
 A ``storage_path`` is the canonical ``"<bucket>/<object key>"`` string a plugin
 stores in its own catalog row.
 
+In portable mode (``FAIRDB_MODE=portable``) the bytes go to a folder on disk
+instead (``kernel/storage_local.py``); both checks above apply unchanged.
+
 Core code (non-plugin, no ``current_plugin``) bypasses the ownership check —
 this lets the admin console and tests use the helper without ceremony.
 """
-from config import supabase_extension
+from config import portable_mode, supabase_extension
+from kernel import storage_local as _local
 from kernel.context import current_plugin
 
 __all__ = [
@@ -51,6 +55,7 @@ def register_bucket(plugin_name, bucket_spec):
     _BUCKET_REGISTRY[bid] = {
         "plugin": plugin_name,
         "mime_whitelist": frozenset(whitelist) if whitelist else None,
+        "size_limit": bucket_spec.get("size_limit"),
     }
 
 
@@ -90,6 +95,10 @@ def upload_stream(bucket, key, fileobj, content_type, *, upsert=False):
             f"content_type {content_type!r} not in mime_whitelist for "
             f"bucket {bucket!r} (PLUGIN_GUIDE.md §5)"
         )
+    if portable_mode():
+        _local.upload(bucket, key, fileobj, upsert=upsert,
+                      size_limit=spec["size_limit"] if spec else None)
+        return f"{bucket}/{key}"
     supabase_extension.client.storage.from_(bucket).upload(
         key,
         fileobj,
@@ -108,6 +117,8 @@ def signed_url(storage_path, ttl=DEFAULT_SIGNED_URL_TTL):
         if not bucket or not key:
             return None
         _assert_plugin_owns(bucket)
+        if portable_mode():
+            return _local.signed_url(bucket, key, ttl)
         resp = supabase_extension.client.storage.from_(bucket).create_signed_url(
             key, ttl,
         )
@@ -130,6 +141,8 @@ def download_object(storage_path):
         if not bucket or not key:
             return None
         _assert_plugin_owns(bucket)
+        if portable_mode():
+            return _local.download(bucket, key)
         return supabase_extension.client.storage.from_(bucket).download(key)
     except PermissionError:
         raise
@@ -144,6 +157,9 @@ def delete_object(storage_path):
         if not bucket or not key:
             return False
         _assert_plugin_owns(bucket)
+        if portable_mode():
+            _local.remove(bucket, key)
+            return True
         supabase_extension.client.storage.from_(bucket).remove([key])
         return True
     except PermissionError:

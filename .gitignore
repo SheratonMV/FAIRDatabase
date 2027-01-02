@@ -225,3 +225,6 @@ docs/
 
 # Local test credentials (template: backend/tests/.env.test.example)
 backend/tests/.env.test
+
+# Private working notes, never committed
+local/

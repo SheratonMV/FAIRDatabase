@@ -1,6 +1,7 @@
 """Authentication routes for login, logout, and registration."""
 
 from flask import (
+    flash,
     session,
     request,
     render_template,
@@ -10,7 +11,7 @@ from flask import (
     url_for,
 )
 
-from config import limiter
+from config import limiter, portable_mode
 from .form import LoginHandler, RegisterHandler
 
 routes = Blueprint("auth_routes", __name__)
@@ -129,6 +130,12 @@ def register():
       500:
         description: Internal server error (including retryable errors).
     """
+    if portable_mode():
+        # Anyone who can open the app could sign up and see the catalog, so in
+        # portable mode only the admin adds accounts (Admin > Users).
+        flash("Ask the administrator of this computer to create your account.", "info")
+        return redirect(url_for("auth_routes.login"))
+
     handle = RegisterHandler()
 
     if request.method == "GET":

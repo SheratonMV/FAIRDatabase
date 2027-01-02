@@ -4,7 +4,7 @@ starts the server."""
 import os
 
 import psycopg2
-from flask import Flask, json, g, url_for, redirect, flash, request
+from flask import Flask, abort, json, g, url_for, redirect, flash, request
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 from supabase import create_client
@@ -27,7 +27,7 @@ from src.visualization.routes import routes as visualization_routes
 from src.admin.routes import routes as admin_routes
 from src.demo.routes import routes as demo_routes
 
-from config import load_settings, require_strong_secret_key
+from config import load_settings, require_strong_secret_key, portable_mode
 
 
 def _bootstrap_admin(app):
@@ -38,6 +38,10 @@ def _bootstrap_admin(app):
     registered. Re-runs on every boot so that newly registering admins are
     promoted as soon as their account exists.
     """
+    if portable_mode():
+        # Portable installs create their admin at `fairdb init`, from the
+        # command line, so there is no sign-up race to guard against here.
+        return
     admin_email = (os.getenv("ADMIN_EMAIL") or "").strip().lower()
     if not admin_email:
         return
@@ -148,6 +152,10 @@ def _apply_schema(app, order=None):
         "rbac_schema.sql",
         "demo_schema.sql",
     ]
+    if order[0] == "migrate_schema.sql" and portable_mode():
+        # Plain Postgres lacks auth.users / auth.uid() / the anon and
+        # authenticated roles that the files below expect from Supabase.
+        order = ["portable/sql/000_supabase_shim.sql", *order]
     try:
         conn = psycopg2.connect(
             host=app.config["POSTGRES_HOST"],
@@ -209,6 +217,26 @@ def create_app(db_name=None):
     app.register_blueprint(visualization_routes, url_prefix="/visualization")
     app.register_blueprint(admin_routes, url_prefix="/admin")
     app.register_blueprint(demo_routes, url_prefix="/api/demo")
+    if portable_mode():
+        # Serves the temporary download links that Supabase Storage would.
+        from src.files.routes import routes as files_routes
+        app.register_blueprint(files_routes)
+
+        # Refuse requests addressed to any other site name. A web page can
+        # point its own domain at 127.0.0.1 and make the browser send it
+        # here (DNS rebinding); such requests carry that domain in the Host
+        # header, so only "127.0.0.1" and "localhost" are let through, on any
+        # port. Registered before the other before_request hooks so it runs
+        # first. Reads the raw header, not request.host, which only checks
+        # TRUSTED_HOSTS lazily.
+        _local_hosts = {"127.0.0.1", "localhost"}
+
+        @app.before_request
+        def _only_local_host():
+            host = (request.environ.get("HTTP_HOST") or "").rpartition(":")
+            name = (host[0] if host[1] else host[2]).strip().lower()
+            if name not in _local_hosts:
+                abort(400, description="Unknown host.")
 
     # Plugin discovery + blueprint/template mounting. Runs alongside the
     # hardcoded registrations above; a no-op until plugins land under
@@ -271,6 +299,9 @@ def create_app(db_name=None):
             "is_curator": role == "curator",
             "can_upload": role in ("admin", "curator"),
             "current_path": request.path if request else "",
+            # Portable installs have no public sign-up: the admin adds
+            # accounts on the Users page (src/admin), so hide the link.
+            "signup_open": not portable_mode(),
         }
 
     @app.errorhandler(GenericExceptionHandler)
