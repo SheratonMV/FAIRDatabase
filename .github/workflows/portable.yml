@@ -45,7 +45,12 @@ jobs:
         run: |
           DATA="$RUNNER_TEMP/fairdb-data"
           uv run fairdb --data-dir "$DATA" init
-          uv run fairdb --data-dir "$DATA" start --port 5077 > "$RUNNER_TEMP/start.log" 2>&1 &
+          # Started with the project's Python, not `uv run`: a `uv run` left running
+          # holds uv's cache lock, and the setup-uv cleanup step then times out.
+          PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/Scripts/python.exe
+          "$PY" -c "import fairdb_portable; fairdb_portable.main()" --data-dir "$DATA" start --port 5077 \
+            > "$RUNNER_TEMP/start.log" 2>&1 &
+          APP_PID=$!
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:5077/auth/login > /dev/null && break; sleep 2; done
           uv run python - <<'PY'
           import re, requests
@@ -60,6 +65,7 @@ jobs:
           print("login and plugin pages OK")
           PY
           uv run fairdb --data-dir "$DATA" backup
+          kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true
           uv run fairdb --data-dir "$DATA" stop
 
       - name: Server log
