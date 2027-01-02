@@ -10,6 +10,9 @@ Run them with:  uv run --group dev pytest backend/tests/portable
 import glob
 import importlib.util
 import os
+import secrets
+import shutil
+import tempfile
 from pathlib import Path
 
 import psycopg2
@@ -40,12 +43,20 @@ def portable_env(monkeypatch, tmp_path):
 
 
 @pytest.fixture(scope="session")
-def portable_db(tmp_path_factory):
+def portable_db():
     if importlib.util.find_spec("pgserver") is None:
         pytest.skip("pgserver not installed (run with `uv run --group dev pytest`)")
     from portable import pg
 
-    pg_dir = tmp_path_factory.mktemp("pg") / "data"
+    # Not pytest's tmp_path: pytest makes those folders owner-only (mode 0o700),
+    # which Python 3.12.4+ enforces on Windows with a strict access list. Run as
+    # an administrator (as on CI), Postgres drops its privileges when it starts
+    # and can then no longer open such a folder ("could not create directory
+    # ...: File exists"). A real data folder is made with normal permissions,
+    # so the test one is too.
+    base = Path(tempfile.gettempdir()) / f"fairdb-test-{secrets.token_hex(4)}"
+    base.mkdir()
+    pg_dir = base / "data"
     password, port = pg.new_password(), pg.free_port()
     pg.init_cluster(pg_dir, "postgres", password, port)
     pg.start(pg_dir, pg_dir.parent / "postgres.log")
@@ -62,6 +73,7 @@ def portable_db(tmp_path_factory):
         conn.close()
     yield {"params": params, "pg_dir": pg_dir}
     pg.stop(pg_dir)
+    shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.fixture
